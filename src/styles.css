@@ -579,16 +579,38 @@ button {
   width: 100%;
   max-width: 794px;
   min-height: 1123px;
-  aspect-ratio: 210 / 297;
   background: #ffffff;
   color: #111111;
   border: 1px solid #cbd5e1;
   border-radius: 4px;
   padding: 7mm 7.5mm;
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
-  overflow: hidden;
+  overflow: visible;
+  page-break-after: always;
+  break-after: page;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
+}
+
+.a4-preview:last-child {
+  page-break-after: auto;
+  break-after: auto;
+}
+
+.a4-page-col {
+  display: flex;
+  flex-direction: column;
+  gap: 3.5mm;
+  min-width: 0;
+}
+
+.a4-measure {
+  position: fixed;
+  left: -9999px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: -1;
 }
 
 .a4-preview.landscape {
@@ -807,6 +829,15 @@ button {
     padding: 0 !important;
     margin: 0 !important;
     overflow: visible !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+  .a4-preview:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+  .a4-measure {
+    display: none !important;
   }
   .a4-grid.cols-2 {
     grid-template-columns: 1fr 1fr !important;

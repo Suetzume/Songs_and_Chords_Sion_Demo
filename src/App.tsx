@@ -94,6 +94,8 @@ export default function App() {
   const [printCols, setPrintCols] = useState<1 | 2>(2);
   const [printColored, setPrintColored] = useState(true);
   const [printFontPt, setPrintFontPt] = useState(9);
+  const [a4Pages, setA4Pages] = useState<Song[][][]>([]);
+  const measureRef = useRef<HTMLDivElement>(null);
 
   // Import by Link + Target Key
   const [showAdd, setShowAdd] = useState(false);
@@ -191,6 +193,58 @@ export default function App() {
     () => setlistIds.map((id) => songs.find((s) => s.id === id)).filter(Boolean) as Song[],
     [setlistIds, songs]
   );
+
+  // Real multi-page A4 pagination (measures actual song card heights offscreen)
+  useEffect(() => {
+    if (selectedSetlistSongs.length === 0) {
+      setA4Pages([]);
+      return;
+    }
+    const PAGE_USABLE_PX = 1055; // ~279mm usable height inside A4 (297mm - margins)
+    const GAP_PX = 13.5;         // ~3.5mm vertical gap between songs
+
+    const raf = requestAnimationFrame(() => {
+      const container = measureRef.current;
+      if (!container) return;
+      const cards = Array.from(container.children) as HTMLElement[];
+      const heights = new Map<string, number>();
+      cards.forEach((el, i) => {
+        const song = selectedSetlistSongs[i];
+        if (song) heights.set(song.id, el.getBoundingClientRect().height || 180);
+      });
+
+      const pages: Song[][][] = [];
+      let currentPage: Song[][] = Array.from({ length: printCols }, () => []);
+      let colHeights = Array(printCols).fill(0);
+      let colIdx = 0;
+
+      for (const song of selectedSetlistSongs) {
+        const h = heights.get(song.id) ?? 180;
+        const needed = colHeights[colIdx] > 0 ? h + GAP_PX : h;
+
+        if (colHeights[colIdx] > 0 && colHeights[colIdx] + needed > PAGE_USABLE_PX) {
+          if (colIdx + 1 < printCols) {
+            colIdx += 1;
+          } else {
+            pages.push(currentPage);
+            currentPage = Array.from({ length: printCols }, () => []);
+            colHeights = Array(printCols).fill(0);
+            colIdx = 0;
+          }
+        }
+
+        currentPage[colIdx].push(song);
+        colHeights[colIdx] += (colHeights[colIdx] > 0 ? GAP_PX : 0) + h;
+      }
+
+      if (currentPage.some((col) => col.length > 0)) {
+        pages.push(currentPage);
+      }
+      setA4Pages(pages);
+    });
+
+    return () => cancelAnimationFrame(raf);
+  }, [selectedSetlistSongs, printCols, printMode, printFontPt, printColored, tab]);
 
   function toggleSetlistSong(id: string) {
     setSetlistIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -512,7 +566,7 @@ export default function App() {
           <div className="brand-mark">S</div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">Songs and Chords Sion</div>
-            <div className="brand-sub">v0.4 • worship chord book</div>
+            <div className="brand-sub">v0.4.2 • worship chord book</div>
           </div>
         </div>
 
@@ -954,27 +1008,48 @@ export default function App() {
               </div>
             </section>
 
-            {/* Live A4 Preview */}
+            {/* Live Multi-Page A4 Preview */}
             {selectedSetlistSongs.length > 0 ? (
-              <div className="a4-stage">
-                <div className="a4-sheet-meta">
-                  <span>Живой предпросмотр листа А4 (210 × 297 мм)</span>
-                  <span>
-                    {printCols} кол. • {printFontPt}pt • {printColored ? 'Цветные секции' : 'Ч/Б'}
-                  </span>
-                </div>
+              <>
+                {/* Offscreen measurer matching exact column width */}
                 <div
-                  className={`a4-preview ${printColored ? 'colored' : ''}`}
-                  style={{ fontSize: `${printFontPt}pt` }}
+                  ref={measureRef}
+                  className={`a4-measure ${printColored ? 'colored' : ''}`}
+                  style={{
+                    width: printCols === 2 ? '361px' : '737px',
+                    fontSize: `${printFontPt}pt`
+                  }}
                 >
-                  <div
-                    className={`a4-grid cols-${printCols}`}
-                    style={{ fontSize: `${printFontPt}pt` }}
-                  >
-                    {selectedSetlistSongs.map((s) => renderA4Song(s, printMode))}
-                  </div>
+                  {selectedSetlistSongs.map((s) => renderA4Song(s, printMode))}
                 </div>
-              </div>
+
+                <div className="a4-stage">
+                  {(a4Pages.length > 0 ? a4Pages : [[selectedSetlistSongs]]).map((cols, pageIdx, allPages) => (
+                    <React.Fragment key={pageIdx}>
+                      <div className="a4-sheet-meta">
+                        <span>
+                          Страница {pageIdx + 1} из {allPages.length} (А4, 210 × 297 мм)
+                        </span>
+                        <span>
+                          {printCols} кол. • {printFontPt}pt • {printColored ? 'Цветные секции' : 'Ч/Б'}
+                        </span>
+                      </div>
+                      <div
+                        className={`a4-preview ${printColored ? 'colored' : ''}`}
+                        style={{ fontSize: `${printFontPt}pt` }}
+                      >
+                        <div className={`a4-grid cols-${printCols}`} style={{ fontSize: `${printFontPt}pt` }}>
+                          {cols.map((colSongs, cIdx) => (
+                            <div className="a4-page-col" key={cIdx}>
+                              {colSongs.map((s) => renderA4Song(s, printMode))}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </React.Fragment>
+                  ))}
+                </div>
+              </>
             ) : (
               <div className="panel hint" style={{ textAlign: 'center' }}>
                 Отметьте галочками нужные песни во вкладке «Библиотека».
