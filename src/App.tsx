@@ -92,6 +92,8 @@ export default function App() {
   // Setlist / A4 controls
   const [printMode, setPrintMode] = useState<DisplayMode>('chords');
   const [printCols, setPrintCols] = useState<1 | 2>(2);
+  const [printColored, setPrintColored] = useState(true);
+  const [printFontPt, setPrintFontPt] = useState(9);
 
   // Import by Link + Target Key
   const [showAdd, setShowAdd] = useState(false);
@@ -506,7 +508,7 @@ export default function App() {
           <div className="brand-mark">S</div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">Songs and Chords Sion</div>
-            <div className="brand-sub">v0.3 • worship chord book</div>
+            <div className="brand-sub">v0.4 • worship chord book</div>
           </div>
         </div>
 
@@ -874,6 +876,28 @@ export default function App() {
                     2 колонки
                   </button>
                 </div>
+
+                <div className="segmented">
+                  <button className={printColored ? 'active' : ''} onClick={() => setPrintColored(true)}>
+                    Цветной PDF
+                  </button>
+                  <button className={!printColored ? 'active' : ''} onClick={() => setPrintColored(false)}>
+                    Ч/Б PDF
+                  </button>
+                </div>
+
+                <label className="hint row" style={{ gap: 6 }}>
+                  Размер: <strong className="mono">{printFontPt}pt</strong>
+                  <input
+                    type="range"
+                    min={7}
+                    max={13}
+                    step={0.5}
+                    value={printFontPt}
+                    onChange={(e) => setPrintFontPt(Number(e.target.value))}
+                    style={{ width: 95, accentColor: 'var(--text)' }}
+                  />
+                </label>
               </div>
 
               {/* Order controls */}
@@ -911,9 +935,23 @@ export default function App() {
 
             {/* Live A4 Preview */}
             {selectedSetlistSongs.length > 0 ? (
-              <div className="a4-preview">
-                <div className={`a4-grid cols-${printCols}`}>
-                  {selectedSetlistSongs.map((s) => renderA4Song(s, printMode))}
+              <div className="a4-stage">
+                <div className="a4-sheet-meta">
+                  <span>Живой предпросмотр листа А4 (210 × 297 мм)</span>
+                  <span>
+                    {printCols} кол. • {printFontPt}pt • {printColored ? 'Цветные секции' : 'Ч/Б'}
+                  </span>
+                </div>
+                <div
+                  className={`a4-preview ${printColored ? 'colored' : ''}`}
+                  style={{ fontSize: `${printFontPt}pt` }}
+                >
+                  <div
+                    className={`a4-grid cols-${printCols}`}
+                    style={{ fontSize: `${printFontPt}pt` }}
+                  >
+                    {selectedSetlistSongs.map((s) => renderA4Song(s, printMode))}
+                  </div>
                 </div>
               </div>
             ) : (

@@ -165,16 +165,24 @@ export async function parseSongFromUrl(inputUrl, requestedKey = null) {
         .trim();
     }
     const selM =
-      html.match(/id="music_text"[^>]*>([\s\S]*?)<\/pre>/i) ||
+      html.match(/<pre[^>]*id="music_text"[^>]*>([\s\S]*?)<\/pre>/i) ||
       html.match(/<pre[^>]*class="[^"]*text[^"]*"[^>]*>([\s\S]*?)<\/pre>/i);
     if (selM) {
-      rawContent = decodeHtml(selM[1].replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).trim();
+      let block = selM[1]
+        // Replace data-chord spans directly with their chord text
+        .replace(/<span[^>]*data-chord="([^"]+)"[^>]*>[\s\S]*?<\/span>/gi, '$1')
+        // Preserve line breaks from block tags
+        .replace(/<\/div>/gi, '\n')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, '');
+      rawContent = decodeHtml(block).replace(/\n{3,}/g, '\n\n').trim();
     }
-    // Try multiple patterns for HolyChords original/active key
+    // Extract original key from #music_text class="A" or select option
+    const preClassM = html.match(/<pre[^>]*id="music_text"[^>]*class="([A-Ha-h][#b]?m?)"/i);
     const origOptM = html.match(/<option[^>]*>\s*([A-Ha-h][#b]?m?)\s*\(Original\)\s*<\/option>/i);
-    const selOptM = html.match(/<option[^>]*\bselected\b[^>]*>\s*([A-Ha-h][#b]?m?)\b/i);
     const selValM = html.match(/<option[^>]*value="([A-Ha-h][#b]?m?)"[^>]*\bselected\b/i);
-    const detected = origOptM?.[1] || selOptM?.[1] || selValM?.[1];
+    const selOptM = html.match(/<option[^>]*\bselected\b[^>]*>\s*([A-Ha-h][#b]?m?)\b/i);
+    const detected = preClassM?.[1] || origOptM?.[1] || selValM?.[1] || selOptM?.[1];
     if (detected) originalKey = normalizeKeyToken(detected) || 'C';
   } else {
     const tM = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);

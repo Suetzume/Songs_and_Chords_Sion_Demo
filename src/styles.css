@@ -552,19 +552,54 @@ button {
   font-size: 11px;
 }
 
-/* A4 Preview Grid */
+/* Live A4 Sheet Preview (exact 210:297 ratio) */
+.a4-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  background: var(--surface-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  overflow-x: auto;
+}
+
+.a4-sheet-meta {
+  width: 100%;
+  max-width: 794px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
 .a4-preview {
+  width: 100%;
+  max-width: 794px;
+  min-height: 1123px;
+  aspect-ratio: 210 / 297;
   background: #ffffff;
   color: #111111;
-  border: 1px solid #d4d4d4;
-  border-radius: 8px;
-  padding: 10mm 9mm;
-  box-shadow: var(--shadow);
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  padding: 7mm 7.5mm;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+
+.a4-preview.landscape {
+  max-width: 1123px;
+  min-height: 794px;
+  aspect-ratio: 297 / 210;
 }
 
 .a4-grid {
   display: grid;
-  gap: 5mm;
+  gap: 3.5mm;
   align-items: start;
 }
 
@@ -577,8 +612,8 @@ button {
 }
 
 .a4-song {
-  border: 1px solid #525252;
-  border-radius: 4px;
+  border: 1.2px solid #525252;
+  border-radius: 5px;
   overflow: hidden;
   break-inside: avoid;
   background: #ffffff;
@@ -592,35 +627,38 @@ button {
   background: #171717;
   color: #ffffff;
   padding: 3px 8px;
-  font-size: 10pt;
-  font-weight: 700;
+  font-size: 10.2pt;
+  font-weight: 800;
 }
 
 .a4-song-key {
   background: #e5e5e5;
   color: #111111;
-  padding: 0 6px;
+  padding: 0 7px;
   border-radius: 3px;
   font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 9pt;
-  font-weight: 800;
+  font-size: 9.2pt;
+  font-weight: 900;
+  white-space: nowrap;
 }
 
 .a4-song-body {
-  padding: 4px 7px;
-  font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 8.2pt;
+  padding: 3.5px 6px 4.5px;
+  font-family: "Segoe UI", Inter, Roboto, Arial, sans-serif;
   line-height: 1.2;
+  display: flex;
+  flex-direction: column;
+  gap: 2.5px;
 }
 
 .a4-sec {
-  margin-bottom: 4px;
-  padding-left: 5px;
-  border-left: 2px solid #737373;
+  padding: 2px 6px;
+  border-left: 3px solid #737373;
+  border-radius: 0 3px 3px 0;
 }
 
 .a4-sec.chorus {
-  border-left-width: 3px;
+  border-left-width: 3.5px;
   border-left-color: #000000;
   background: #f3f3f3;
 }
@@ -631,21 +669,95 @@ button {
 }
 
 .a4-sec-lbl {
-  font-size: 6.8pt;
+  display: inline-block;
+  font-size: 0.72em;
   font-weight: 800;
   text-transform: uppercase;
-  color: #404040;
+  letter-spacing: 0.35px;
+  padding: 0.5px 4.5px;
+  border-radius: 2.5px;
+  margin-bottom: 1.5px;
+  background: #e5e5e5;
+  color: #171717;
 }
 
 .a4-chord {
+  font-family: "JetBrains Mono", Consolas, monospace;
   font-weight: 800;
   color: #000000;
   white-space: pre-wrap;
 }
 
 .a4-lyric {
+  font-family: "JetBrains Mono", Consolas, monospace;
   color: #171717;
   white-space: pre-wrap;
+}
+
+/* Colored PDF Style (from akkordy_bez_slov_KRUPNO_2_lista_A4.html) */
+.a4-preview.colored .a4-song {
+  border-color: #94a3b8;
+}
+
+.a4-preview.colored .a4-song-hdr {
+  background: #1e293b;
+  color: #ffffff;
+}
+
+.a4-preview.colored .a4-song-key {
+  background: #fbbf24;
+  color: #0f172a;
+}
+
+.a4-preview.colored .a4-sec.intro {
+  border-left-color: #94a3b8;
+  background: #f8fafc;
+}
+.a4-preview.colored .a4-sec.intro .a4-sec-lbl {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.a4-preview.colored .a4-sec.verse {
+  border-left-color: #334155;
+  background: #ffffff;
+}
+.a4-preview.colored .a4-sec.verse .a4-sec-lbl {
+  background: #cbd5e1;
+  color: #0f172a;
+}
+
+.a4-preview.colored .a4-sec.prechorus {
+  border-left-color: #d97706;
+  background: #fffbeb;
+}
+.a4-preview.colored .a4-sec.prechorus .a4-sec-lbl {
+  background: #fde68a;
+  color: #92400e;
+}
+
+.a4-preview.colored .a4-sec.chorus {
+  border-left-color: #dc2626;
+  border-left-style: solid;
+  background: #fef2f2;
+}
+.a4-preview.colored .a4-sec.chorus .a4-sec-lbl {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.a4-preview.colored .a4-sec.bridge {
+  border-left-color: #2563eb;
+  border-left-style: solid;
+  background: #eff6ff;
+}
+.a4-preview.colored .a4-sec.bridge .a4-sec-lbl {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.a4-preview.colored .a4-chord {
+  color: #0f172a;
 }
 
 /* Desktop media queries */
@@ -661,36 +773,40 @@ button {
   }
 }
 
-@media (max-width: 680px) {
-  .a4-grid.cols-2 {
-    grid-template-columns: 1fr;
-  }
-}
-
 /* Print styles for real A4 PDF output */
 @page {
   size: A4 portrait;
-  margin: 7mm 7mm;
+  margin: 6.5mm 7mm;
 }
 
 @media print {
+  * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
   body, html {
     background: #ffffff !important;
     color: #000000 !important;
   }
-  .no-print, .topbar, .bottom-nav {
+  .no-print, .topbar, .bottom-nav, .a4-sheet-meta {
     display: none !important;
   }
-  .app, .main {
+  .app, .main, .a4-stage {
     max-width: none !important;
     padding: 0 !important;
     margin: 0 !important;
+    border: none !important;
+    background: transparent !important;
   }
   .a4-preview {
+    max-width: none !important;
+    min-height: 0 !important;
+    aspect-ratio: auto !important;
     border: none !important;
     box-shadow: none !important;
     padding: 0 !important;
     margin: 0 !important;
+    overflow: visible !important;
   }
   .a4-grid.cols-2 {
     grid-template-columns: 1fr 1fr !important;
