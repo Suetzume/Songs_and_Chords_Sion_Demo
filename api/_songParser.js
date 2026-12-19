@@ -156,7 +156,10 @@ export async function parseSongFromUrl(inputUrl, requestedKey = null) {
     }
     const h5M = html.match(/<h5[^>]*>([\s\S]*?)<\/h5>/i);
     if (h5M) {
-      artist = decodeHtml(h5M[1].replace(/<[^>]+>/g, ' '))
+      const linkTextM = h5M[1].match(/<a[^>]*>([\s\S]*?)<\/a>/i);
+      const rawArtist = linkTextM ? linkTextM[1] : h5M[1];
+      artist = decodeHtml(rawArtist.replace(/<[^>]+>/g, ' '))
+        .replace(/.*>/, '')
         .replace(/мы\s+запрещаем[\s\S]*/i, '')
         .replace(/\s+/g, ' ')
         .trim();
