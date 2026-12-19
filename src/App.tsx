@@ -93,6 +93,7 @@ export default function App() {
   const [printMode, setPrintMode] = useState<DisplayMode>('chords');
   const [printCols, setPrintCols] = useState<1 | 2>(2);
   const [printColored, setPrintColored] = useState(true);
+  const [printSmartPack, setPrintSmartPack] = useState(true);
   const [printFontPt, setPrintFontPt] = useState(9);
   const [a4Pages, setA4Pages] = useState<Song[][][]>([]);
   const measureRef = useRef<HTMLDivElement>(null);
@@ -214,37 +215,83 @@ export default function App() {
       });
 
       const pages: Song[][][] = [];
-      let currentPage: Song[][] = Array.from({ length: printCols }, () => []);
-      let colHeights = Array(printCols).fill(0);
-      let colIdx = 0;
+      const pageColHeights: number[][] = [];
 
-      for (const song of selectedSetlistSongs) {
-        const h = heights.get(song.id) ?? 180;
-        const needed = colHeights[colIdx] > 0 ? h + GAP_PX : h;
+      if (printSmartPack) {
+        // Smart Fit (First-Fit): pack songs into any existing page/column with enough free height!
+        // Sort a copy by height descending for tighter packing across pages (saves paper)
+        const ordered = [...selectedSetlistSongs].sort(
+          (a, b) => (heights.get(b.id) ?? 180) - (heights.get(a.id) ?? 180)
+        );
 
-        if (colHeights[colIdx] > 0 && colHeights[colIdx] + needed > PAGE_USABLE_PX) {
-          if (colIdx + 1 < printCols) {
-            colIdx += 1;
-          } else {
-            pages.push(currentPage);
-            currentPage = Array.from({ length: printCols }, () => []);
-            colHeights = Array(printCols).fill(0);
-            colIdx = 0;
+        for (const song of ordered) {
+          const h = heights.get(song.id) ?? 180;
+          let placed = false;
+
+          for (let p = 0; p < pages.length; p++) {
+            // Find the column on page p where the song fits with the most remaining room (best balance)
+            let bestCol = -1;
+            let bestHeight = Infinity;
+            for (let c = 0; c < printCols; c++) {
+              const cur = pageColHeights[p][c];
+              const needed = cur > 0 ? h + GAP_PX : h;
+              if (cur + needed <= PAGE_USABLE_PX && cur < bestHeight) {
+                bestHeight = cur;
+                bestCol = c;
+              }
+            }
+            if (bestCol !== -1) {
+              const cur = pageColHeights[p][bestCol];
+              pages[p][bestCol].push(song);
+              pageColHeights[p][bestCol] = cur + (cur > 0 ? GAP_PX : 0) + h;
+              placed = true;
+              break;
+            }
+          }
+
+          if (!placed) {
+            const newPage: Song[][] = Array.from({ length: printCols }, () => []);
+            const newHeights = Array(printCols).fill(0);
+            newPage[0].push(song);
+            newHeights[0] = h;
+            pages.push(newPage);
+            pageColHeights.push(newHeights);
           }
         }
+      } else {
+        // Strict manual order (← / →)
+        let currentPage: Song[][] = Array.from({ length: printCols }, () => []);
+        let colHeights = Array(printCols).fill(0);
+        let colIdx = 0;
 
-        currentPage[colIdx].push(song);
-        colHeights[colIdx] += (colHeights[colIdx] > 0 ? GAP_PX : 0) + h;
-      }
+        for (const song of selectedSetlistSongs) {
+          const h = heights.get(song.id) ?? 180;
+          const needed = colHeights[colIdx] > 0 ? h + GAP_PX : h;
 
-      if (currentPage.some((col) => col.length > 0)) {
-        pages.push(currentPage);
+          if (colHeights[colIdx] > 0 && colHeights[colIdx] + needed > PAGE_USABLE_PX) {
+            if (colIdx + 1 < printCols) {
+              colIdx += 1;
+            } else {
+              pages.push(currentPage);
+              currentPage = Array.from({ length: printCols }, () => []);
+              colHeights = Array(printCols).fill(0);
+              colIdx = 0;
+            }
+          }
+
+          currentPage[colIdx].push(song);
+          colHeights[colIdx] += (colHeights[colIdx] > 0 ? GAP_PX : 0) + h;
+        }
+
+        if (currentPage.some((col) => col.length > 0)) {
+          pages.push(currentPage);
+        }
       }
       setA4Pages(pages);
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [selectedSetlistSongs, printCols, printMode, printFontPt, printColored, tab]);
+  }, [selectedSetlistSongs, printCols, printMode, printFontPt, printColored, printSmartPack, tab]);
 
   function toggleSetlistSong(id: string) {
     setSetlistIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -566,7 +613,7 @@ export default function App() {
           <div className="brand-mark">S</div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">Songs and Chords Sion</div>
-            <div className="brand-sub">v0.4.2 • worship chord book</div>
+            <div className="brand-sub">v0.4.3 • worship chord book</div>
           </div>
         </div>
 
@@ -941,6 +988,15 @@ export default function App() {
                   </button>
                   <button className={!printColored ? 'active' : ''} onClick={() => setPrintColored(false)}>
                     Ч/Б PDF
+                  </button>
+                </div>
+
+                <div className="segmented">
+                  <button className={printSmartPack ? 'active' : ''} onClick={() => setPrintSmartPack(true)}>
+                    Экономия бумаги
+                  </button>
+                  <button className={!printSmartPack ? 'active' : ''} onClick={() => setPrintSmartPack(false)}>
+                    По порядку
                   </button>
                 </div>
 
