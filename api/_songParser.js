@@ -103,17 +103,70 @@ function normalizeCyrillicHomoglyphs(text) {
     .join('\n');
 }
 
+const ALLOWED_HOSTS = new Set([
+  'share.google',
+  'holychords.pro',
+  'www.holychords.pro',
+  'resursecrestine.ro',
+  'www.resursecrestine.ro',
+  'scribd.com',
+  'www.scribd.com',
+  'ru.scribd.com',
+  'amdm.ru',
+  'www.amdm.ru',
+  'mychords.net',
+  'www.mychords.net',
+  'ultimate-guitar.com',
+  'tabs.ultimate-guitar.com'
+]);
+
+const MAX_HTML_BYTES = 2 * 1024 * 1024; // 2 MB cap
+const FETCH_TIMEOUT_MS = 8000;
+
+function assertSafeUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Некорректный формат ссылки.');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('Разрешены только http/https ссылки.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    host.includes(':')
+  ) {
+    throw new Error('Доступ к локальным/внутренним адресам запрещён.');
+  }
+  if (!ALLOWED_HOSTS.has(host)) {
+    throw new Error(`Домен ${host} пока не в списке поддерживаемых. Используйте ручной ввод.`);
+  }
+  return parsed;
+}
+
 export async function parseSongFromUrl(inputUrl, requestedKey = null) {
   const cleanUrl = String(inputUrl || '').trim();
-  if (!/^https?:\/\//i.test(cleanUrl)) {
-    throw new Error('Укажите корректную ссылку (http:// или https://).');
+  if (cleanUrl.length > 1000) {
+    throw new Error('Слишком длинная ссылка.');
   }
+  assertSafeUrl(cleanUrl);
 
   const hashMatch = cleanUrl.match(/#([A-Ha-h][#b]?m?)$/);
   const urlHashKey = hashMatch ? normalizeKeyToken(hashMatch[1]) : null;
 
   const resp = await fetch(cleanUrl, {
     redirect: 'follow',
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     headers: {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -122,11 +175,18 @@ export async function parseSongFromUrl(inputUrl, requestedKey = null) {
   });
 
   const finalUrl = resp.url || cleanUrl;
+  assertSafeUrl(finalUrl);
+
   if (!resp.ok) {
     throw new Error(`Сайт ${new URL(finalUrl).hostname} вернул HTTP ${resp.status}. Используйте ручную вставку текста.`);
   }
 
-  const html = await resp.text();
+  const contentLength = Number(resp.headers.get('content-length') || '0');
+  if (contentLength > MAX_HTML_BYTES) {
+    throw new Error('Страница слишком большая (> 2 МБ).');
+  }
+
+  const html = (await resp.text()).slice(0, MAX_HTML_BYTES);
   const host = new URL(finalUrl).hostname.toLowerCase();
 
   let title = '';

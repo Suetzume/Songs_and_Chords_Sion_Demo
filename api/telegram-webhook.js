@@ -1,10 +1,29 @@
+import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { extractUrlAndKey, parseSongFromUrl } from './_songParser.js';
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function verifyWebhookSecret(received, expected) {
+  if (!expected) return true;
+  if (!received || typeof received !== 'string') return false;
+  const a = Buffer.from(received, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 async function sendTelegramMessage(token, chatId, text) {
   await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(8000),
     body: JSON.stringify({
       chat_id: chatId,
       text,
@@ -17,6 +36,12 @@ async function sendTelegramMessage(token, chatId, text) {
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed' });
+  }
+
+  const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET || '';
+  const receivedSecret = req.headers['x-telegram-bot-api-secret-token'];
+  if (webhookSecret && !verifyWebhookSecret(receivedSecret, webhookSecret)) {
+    return res.status(401).json({ error: 'Unauthorized webhook request' });
   }
 
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -41,7 +66,7 @@ export default async function handler(req, res) {
 
   const chatId = message.chat?.id;
   const userId = String(message.from?.id || '');
-  const text = (message.text || '').trim();
+  const text = String(message.text || '').trim().slice(0, 1200);
 
   if (allowedIds.length > 0 && !allowedIds.includes(userId)) {
     await sendTelegramMessage(botToken, chatId, '⛔ Нет доступа к этому боту.');
@@ -78,14 +103,14 @@ export default async function handler(req, res) {
     const { data, error } = await supabase
       .from('songs')
       .insert({
-        title: parsed.title,
-        artist: parsed.artist,
+        title: parsed.title.slice(0, 200),
+        artist: String(parsed.artist || '').slice(0, 150),
         original_key: parsed.original_key,
         target_key: parsed.target_key,
         source_url: parsed.source_url,
         source_type: 'telegram',
         language: parsed.language,
-        raw_content: parsed.raw_content,
+        raw_content: parsed.raw_content.slice(0, 50000),
         tags: [parsed.language, 'telegram']
       })
       .select('id, title, target_key')
@@ -97,17 +122,17 @@ export default async function handler(req, res) {
       botToken,
       chatId,
       `✅ Добавлено на сайт!\n\n` +
-        `<b>${data.title}</b>\n` +
-        `Тональность: <b>${data.target_key}</b>` +
-        (parsed.original_key !== parsed.target_key ? ` (из ${parsed.original_key})` : '') +
-        `\nИсточник: ${parsed.source_url}`
+        `<b>${escapeHtml(data.title)}</b>\n` +
+        `Тональность: <b>${escapeHtml(data.target_key)}</b>` +
+        (parsed.original_key !== parsed.target_key ? ` (из ${escapeHtml(parsed.original_key)})` : '') +
+        `\nИсточник: ${escapeHtml(parsed.source_url)}`
     );
     return res.status(200).json({ ok: true, id: data.id });
   } catch (err) {
     await sendTelegramMessage(
       botToken,
       chatId,
-      `⚠️ Не удалось добавить песню: ${err instanceof Error ? err.message : 'ошибка разбора'}`
+      `⚠️ Не удалось добавить песню: ${escapeHtml(err instanceof Error ? err.message : 'ошибка разбора')}`
     );
     return res.status(200).json({ ok: false });
   }

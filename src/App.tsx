@@ -613,7 +613,7 @@ export default function App() {
           <div className="brand-mark">S</div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">Songs and Chords Sion</div>
-            <div className="brand-sub">v0.4.3 • worship chord book</div>
+            <div className="brand-sub">v0.5 • worship chord book</div>
           </div>
         </div>
 
