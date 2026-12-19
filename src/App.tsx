@@ -142,8 +142,10 @@ export default function App() {
       .order('created_at', { ascending: false })
       .then(({ data, error }) => {
         if (!error && data && data.length > 0) {
+          const validIds = new Set(data.map((s) => s.id));
           setSongs(data as Song[]);
           setActiveSongId(data[0].id);
+          setSetlistIds((prev) => prev.filter((id) => validIds.has(id)));
         }
       });
   }, []);
@@ -194,13 +196,15 @@ export default function App() {
     setSetlistIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
-  function moveSetlistItem(idx: number, dir: -1 | 1) {
+  function moveSetlistItem(songId: string, dir: -1 | 1) {
     setSetlistIds((prev) => {
-      const next = [...prev];
+      const validIds = new Set(songs.map((s) => s.id));
+      const clean = prev.filter((id) => validIds.has(id));
+      const idx = clean.indexOf(songId);
       const target = idx + dir;
-      if (target < 0 || target >= next.length) return prev;
-      [next[idx], next[target]] = [next[target], next[idx]];
-      return next;
+      if (idx === -1 || target < 0 || target >= clean.length) return clean;
+      [clean[idx], clean[target]] = [clean[target], clean[idx]];
+      return clean;
     });
   }
 
@@ -520,7 +524,7 @@ export default function App() {
             Просмотр
           </button>
           <button className={`nav-tab ${tab === 'setlist' ? 'active' : ''}`} onClick={() => setTab('setlist')}>
-            Сет-лист / A4 ({setlistIds.length})
+            Сет-лист / A4 ({selectedSetlistSongs.length})
           </button>
         </nav>
 
@@ -903,26 +907,43 @@ export default function App() {
               {/* Order controls */}
               <div className="chips">
                 {selectedSetlistSongs.map((s, idx) => (
-                  <span key={s.id} className="chip row" style={{ gap: 4 }}>
+                  <span key={s.id} className="chip row" style={{ gap: 2 }}>
                     <span>
                       {idx + 1}. {s.title} ({s.target_key})
                     </span>
                     <button
-                      style={{ border: 'none', background: 'none', padding: '0 2px' }}
-                      onClick={() => moveSetlistItem(idx, -1)}
-                      title="Выше"
+                      type="button"
+                      disabled={idx === 0}
+                      style={{
+                        border: 'none',
+                        background: 'none',
+                        padding: '1px 5px',
+                        fontWeight: 800,
+                        opacity: idx === 0 ? 0.3 : 1
+                      }}
+                      onClick={() => moveSetlistItem(s.id, -1)}
+                      title="Раньше"
                     >
-                      ↑
+                      ←
                     </button>
                     <button
-                      style={{ border: 'none', background: 'none', padding: '0 2px' }}
-                      onClick={() => moveSetlistItem(idx, 1)}
-                      title="Ниже"
+                      type="button"
+                      disabled={idx === selectedSetlistSongs.length - 1}
+                      style={{
+                        border: 'none',
+                        background: 'none',
+                        padding: '1px 5px',
+                        fontWeight: 800,
+                        opacity: idx === selectedSetlistSongs.length - 1 ? 0.3 : 1
+                      }}
+                      onClick={() => moveSetlistItem(s.id, 1)}
+                      title="Позже"
                     >
-                      ↓
+                      →
                     </button>
                     <button
-                      style={{ border: 'none', background: 'none', padding: '0 2px' }}
+                      type="button"
+                      style={{ border: 'none', background: 'none', padding: '1px 5px', fontWeight: 800 }}
                       onClick={() => toggleSetlistSong(s.id)}
                       title="Убрать"
                     >
@@ -972,7 +993,7 @@ export default function App() {
           Просмотр
         </button>
         <button className={`nav-tab ${tab === 'setlist' ? 'active' : ''}`} onClick={() => setTab('setlist')}>
-          A4 ({setlistIds.length})
+          A4 ({selectedSetlistSongs.length})
         </button>
       </nav>
     </div>
