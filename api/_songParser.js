@@ -1,0 +1,203 @@
+// Shared server-side song link resolver, parser, and chord transposer
+
+const CHROMATIC_SHARP = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+const CHROMATIC_FLAT = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+const NOTE_TO_INDEX = {
+  C: 0, 'C#': 1, Db: 1, D: 2, 'D#': 3, Eb: 3, E: 4, Fb: 4,
+  F: 5, 'E#': 5, 'F#': 6, Gb: 6, G: 7, 'G#': 8, Ab: 8,
+  A: 9, 'A#': 10, Bb: 10, B: 11, H: 11, Cb: 11
+};
+const FLAT_KEYS = new Set(['F', 'Bb', 'Eb', 'Ab', 'Db', 'Gb', 'Dm', 'Gm', 'Cm', 'Fm', 'Bbm', 'Ebm']);
+
+const HOMOGLYPHS = {
+  'a': 'а', 'c': 'с', 'e': 'е', 'o': 'о', 'p': 'р', 'x': 'х', 'y': 'у',
+  'A': 'А', 'B': 'В', 'C': 'С', 'E': 'Е', 'H': 'Н', 'K': 'К', 'M': 'М', 'O': 'О', 'P': 'Р', 'T': 'Т', 'X': 'Х'
+};
+
+export function normalizeKeyToken(raw) {
+  if (!raw) return null;
+  const cleaned = String(raw).trim().replace(/\/B$/i, '');
+  const m = cleaned.match(/^([A-Ha-h][#b]?)(m?)$/);
+  if (!m) return null;
+  let root = m[1][0].toUpperCase() + (m[1][1] || '');
+  if (root === 'B') root = 'H';
+  return root + (m[2] ? 'm' : '');
+}
+
+function keyToSemitone(key) {
+  const m = String(key || 'C').trim().match(/^([A-Ha-h][#b]?)/);
+  if (!m) return 0;
+  const root = m[1][0].toUpperCase() + (m[1][1] || '');
+  return NOTE_TO_INDEX[root] ?? 0;
+}
+
+function transposeNote(note, semitones, useFlats, useH) {
+  const root = note[0].toUpperCase() + (note[1] || '');
+  const idx = NOTE_TO_INDEX[root];
+  if (idx === undefined) return note;
+  const next = ((idx + semitones) % 12 + 12) % 12;
+  let out = useFlats ? CHROMATIC_FLAT[next] : CHROMATIC_SHARP[next];
+  if (useH && out === 'B') out = 'H';
+  return out;
+}
+
+const CHORD_TOKEN_RE = /^([A-Ha-h][#b]?)(maj|min|m|dim|aug|sus|add|M)?([0-9#b+()\-]*)?(?:\/([A-Ha-h][#b]?))?$/;
+
+function isChordToken(tok) {
+  const clean = tok.replace(/^[|:()[\],.;/]+|[|:()[\],.;/]+$/g, '');
+  return Boolean(clean && CHORD_TOKEN_RE.test(clean));
+}
+
+function isSectionHeader(line) {
+  const t = line.trim().replace(/^\[|\]$/g, '');
+  return /^(интро|вступление|куплет|пред\s*припев|предприпев|припев|бридж|мостик|запев|проигрыш|вставка|концовка|финал|intro|verse|pre[-\s]?chorus|chorus|bridge|interlude|instr|outro|coda|strofa|refren|punte|tag|ending)(\s*\d*.*)?[:.]?$/i.test(t);
+}
+
+function isChordLine(line) {
+  const t = line.trim();
+  if (!t || isSectionHeader(t)) return false;
+  const tokens = t.split(/\s+/).filter((x) => !/^([|/:x0-9\-•.()[\]]+)$/i.test(x));
+  if (!tokens.length) return false;
+  const chords = tokens.filter(isChordToken).length;
+  return chords / tokens.length >= 0.65;
+}
+
+export function transposeContent(rawContent, fromKey, toKey) {
+  const diff = ((keyToSemitone(toKey) - keyToSemitone(fromKey)) % 12 + 12) % 12;
+  if (diff === 0) return rawContent;
+  const useFlats = FLAT_KEYS.has(toKey);
+  const useH = !useFlats;
+  return rawContent
+    .split(/\r?\n/)
+    .map((line) => {
+      if (!isChordLine(line)) return line;
+      return line.replace(/([A-Ha-h][#b]?(?:maj|min|m|dim|aug|sus|add|M)?[0-9#b+()\-]*(?:\/[A-Ha-h][#b]?)?)/g, (m) => {
+        if (!isChordToken(m)) return m;
+        return m.replace(/^([A-Ha-h][#b]?)([^/]*)(?:\/([A-Ha-h][#b]?))?$/, (_, root, suffix, bass) => {
+          return transposeNote(root, diff, useFlats, useH) + (suffix || '') + (bass ? '/' + transposeNote(bass, diff, useFlats, useH) : '');
+        });
+      });
+    })
+    .join('\n');
+}
+
+function decodeHtml(str) {
+  return str
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;/gi, "'")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(parseInt(d, 10)));
+}
+
+function normalizeCyrillicHomoglyphs(text) {
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      if (isChordLine(line) || !/[а-яёА-ЯЁ]/.test(line)) return line;
+      return line.replace(/[aceopxyABCEHKMOPTX]/g, (ch) => HOMOGLYPHS[ch] || ch);
+    })
+    .join('\n');
+}
+
+export async function parseSongFromUrl(inputUrl, requestedKey = null) {
+  const cleanUrl = String(inputUrl || '').trim();
+  if (!/^https?:\/\//i.test(cleanUrl)) {
+    throw new Error('Укажите корректную ссылку (http:// или https://).');
+  }
+
+  const hashMatch = cleanUrl.match(/#([A-Ha-h][#b]?m?)$/);
+  const urlHashKey = hashMatch ? normalizeKeyToken(hashMatch[1]) : null;
+
+  const resp = await fetch(cleanUrl, {
+    redirect: 'follow',
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      'Accept-Language': 'ru-RU,ru;q=0.9,ro;q=0.8,en;q=0.7'
+    }
+  });
+
+  const finalUrl = resp.url || cleanUrl;
+  if (!resp.ok) {
+    throw new Error(`Сайт ${new URL(finalUrl).hostname} вернул HTTP ${resp.status}. Используйте ручную вставку текста.`);
+  }
+
+  const html = await resp.text();
+  const host = new URL(finalUrl).hostname.toLowerCase();
+
+  let title = '';
+  let artist = '';
+  let originalKey = 'C';
+  let rawContent = '';
+
+  if (host.includes('resursecrestine.ro')) {
+    const titleM = html.match(/songName:\s*"([^"]+)"/) || html.match(/<title>\s*([^<]+?)\s*-\s*Resurse/i);
+    if (titleM) title = JSON.parse(`"${titleM[1]}"`.replace(/""/g, '"'));
+    const contentM = html.match(/songContent:\s*"((?:\\.|[^"\\])*)"/);
+    if (contentM) {
+      rawContent = JSON.parse(`"${contentM[1]}"`).replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+    }
+    const artistM = html.match(/class="brownLink"[^>]*>\s*([^<]+?)\s*<\/a>/i);
+    if (artistM) artist = decodeHtml(artistM[1].trim());
+  } else if (host.includes('holychords.pro')) {
+    const h2M = html.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
+    if (h2M) title = decodeHtml(h2M[1].replace(/<[^>]+>/g, '').trim());
+    const h5M = html.match(/<h5[^>]*>([\s\S]*?)<\/h5>/i);
+    if (h5M) artist = decodeHtml(h5M[1].replace(/<[^>]+>/g, '').trim());
+    const selM = html.match(/id="music_text"[^>]*>([\s\S]*?)<\/pre>/i) || html.match(/<pre[^>]*class="[^"]*text[^"]*"[^>]*>([\s\S]*?)<\/pre>/i);
+    if (selM) {
+      rawContent = decodeHtml(selM[1].replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).trim();
+    }
+    const keyM = html.match(/<option[^>]*selected[^>]*>\s*([A-Ha-h][#b]?m?)\s*(?:\(Original\))?\s*<\/option>/i);
+    if (keyM) originalKey = normalizeKeyToken(keyM[1]) || 'C';
+  } else {
+    const tM = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    if (tM) title = decodeHtml(tM[1].trim());
+    const preM = html.match(/<pre[^>]*>([\s\S]*?)<\/pre>/i);
+    if (preM) rawContent = decodeHtml(preM[1].replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).trim();
+  }
+
+  if (!rawContent) {
+    throw new Error(`Не удалось автоматически извлечь аккорды со страницы ${host}. Попробуйте вставить текст вручную.`);
+  }
+
+  rawContent = normalizeCyrillicHomoglyphs(rawContent);
+
+  // Detect original key from first chord if not explicitly found
+  if (originalKey === 'C') {
+    const firstChordLine = rawContent.split(/\r?\n/).find(isChordLine);
+    if (firstChordLine) {
+      const tok = firstChordLine.trim().split(/\s+/).find(isChordToken);
+      if (tok) {
+        const cleanRoot = tok.replace(/^[|:()[\]]+/, '').match(/^([A-Ha-h][#b]?m?)/);
+        if (cleanRoot) originalKey = normalizeKeyToken(cleanRoot[1]) || 'C';
+      }
+    }
+  }
+
+  const desiredKey = normalizeKeyToken(requestedKey) || urlHashKey || originalKey;
+  const transposed = transposeContent(rawContent, originalKey, desiredKey);
+
+  return {
+    title: title || 'Без названия',
+    artist: artist || host,
+    original_key: originalKey,
+    target_key: desiredKey,
+    source_url: finalUrl,
+    raw_content: transposed,
+    language: /[ăâîșțĂÂÎȘȚ]/.test(transposed) ? 'ro' : /[а-яёА-ЯЁ]/.test(transposed) ? 'ru' : 'en'
+  };
+}
+
+export function extractUrlAndKey(text) {
+  const urlMatch = String(text || '').match(/https?:\/\/\S+/i);
+  const url = urlMatch ? urlMatch[0].replace(/[),.;]+$/, '') : null;
+  const rest = url ? String(text).replace(url, ' ').trim() : String(text || '').trim();
+  const keyMatch = rest.match(/(?:^|\s)([A-Ha-h][#b]?m?)(?:\s|$|\/[A-Ha-h])/);
+  const key = keyMatch ? normalizeKeyToken(keyMatch[1]) : null;
+  return { url, key };
+}

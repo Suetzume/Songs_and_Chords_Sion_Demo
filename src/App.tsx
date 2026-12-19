@@ -1,0 +1,788 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  detectSectionKind,
+  extractChordsOnlyContent,
+  extractLyricsOnlyContent,
+  getCapoSuggestions,
+  isChordLine,
+  isSectionHeader,
+  KEY_OPTIONS,
+  normalizeKeyToken,
+  parseKeyFromText,
+  SectionKind,
+  transposeContent
+} from './lib/chords';
+import { SEED_SONGS, Song } from './lib/seedSongs';
+import { isSupabaseConfigured, supabase } from './lib/supabase';
+
+type Tab = 'library' | 'viewer' | 'setlist';
+type DisplayMode = 'both' | 'lyrics' | 'chords';
+
+interface SectionBlock {
+  header: string | null;
+  kind: SectionKind;
+  lines: string[];
+}
+
+function splitIntoSections(content: string): SectionBlock[] {
+  const rawLines = content.split(/\r?\n/);
+  const blocks: SectionBlock[] = [];
+  let current: SectionBlock = { header: null, kind: 'other', lines: [] };
+
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      if (current.lines.length > 0) {
+        blocks.push(current);
+        current = { header: null, kind: 'other', lines: [] };
+      }
+      continue;
+    }
+    if (isSectionHeader(trimmed)) {
+      if (current.header || current.lines.length > 0) {
+        blocks.push(current);
+      }
+      current = { header: trimmed.replace(/:$/, ''), kind: detectSectionKind(trimmed), lines: [] };
+    } else {
+      current.lines.push(line);
+    }
+  }
+  if (current.header || current.lines.length > 0) blocks.push(current);
+  return blocks;
+}
+
+const STORAGE_SONGS_KEY = 'sion_songs_v01';
+const STORAGE_SETLIST_KEY = 'sion_setlist_ids_v01';
+const STORAGE_THEME_KEY = 'sion_theme_v01';
+
+export default function App() {
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem(STORAGE_THEME_KEY);
+    return saved === 'light' ? 'light' : 'dark';
+  });
+  const [tab, setTab] = useState<Tab>('library');
+  const [songs, setSongs] = useState<Song[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_SONGS_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return SEED_SONGS;
+  });
+  const [activeSongId, setActiveSongId] = useState<string>(songs[0]?.id || 'seed-1');
+  const [setlistIds, setSetlistIds] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_SETLIST_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return songs.slice(0, 6).map((s) => s.id);
+  });
+
+  // Search & filter
+  const [search, setSearch] = useState('');
+  const [keyFilter, setKeyFilter] = useState<string>('ALL');
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  // Viewer mode
+  const [displayMode, setDisplayMode] = useState<DisplayMode>('both');
+
+  // Setlist / A4 controls
+  const [printMode, setPrintMode] = useState<DisplayMode>('chords');
+  const [printCols, setPrintCols] = useState<1 | 2>(2);
+
+  // Import by Link + Target Key
+  const [showAdd, setShowAdd] = useState(false);
+  const [linkInput, setLinkInput] = useState('');
+  const [importTargetKey, setImportTargetKey] = useState<string>('');
+  const [importBusy, setImportBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+
+  // Manual form
+  const [manualTitle, setManualTitle] = useState('');
+  const [manualArtist, setManualArtist] = useState('');
+  const [manualKey, setManualKey] = useState('C');
+  const [manualContent, setManualContent] = useState('');
+  const [manualTemp, setManualTemp] = useState(false);
+
+  // Sync theme
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem(STORAGE_THEME_KEY, theme);
+  }, [theme]);
+
+  // Persist local cache
+  useEffect(() => {
+    localStorage.setItem(STORAGE_SONGS_KEY, JSON.stringify(songs));
+  }, [songs]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_SETLIST_KEY, JSON.stringify(setlistIds));
+  }, [setlistIds]);
+
+  // Load from Supabase if configured
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return;
+    supabase
+      .from('songs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .then(({ data, error }) => {
+        if (!error && data && data.length > 0) {
+          setSongs(data as Song[]);
+          setActiveSongId(data[0].id);
+        }
+      });
+  }, []);
+
+  // Keyboard shortcut Ctrl+K for search
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setTab('library');
+        setTimeout(() => searchRef.current?.focus(), 40);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const activeSong = useMemo(
+    () => songs.find((s) => s.id === activeSongId) || songs[0] || null,
+    [songs, activeSongId]
+  );
+
+  const uniqueKeys = useMemo(() => {
+    const set = new Set(songs.map((s) => normalizeKeyToken(s.target_key)));
+    return Array.from(set).sort();
+  }, [songs]);
+
+  const filteredSongs = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return songs.filter((s) => {
+      if (keyFilter !== 'ALL' && normalizeKeyToken(s.target_key) !== keyFilter) return false;
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        s.artist.toLowerCase().includes(q) ||
+        s.target_key.toLowerCase().includes(q) ||
+        s.raw_content.toLowerCase().includes(q)
+      );
+    });
+  }, [songs, search, keyFilter]);
+
+  const selectedSetlistSongs = useMemo(
+    () => setlistIds.map((id) => songs.find((s) => s.id === id)).filter(Boolean) as Song[],
+    [setlistIds, songs]
+  );
+
+  function toggleSetlistSong(id: string) {
+    setSetlistIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function moveSetlistItem(idx: number, dir: -1 | 1) {
+    setSetlistIds((prev) => {
+      const next = [...prev];
+      const target = idx + dir;
+      if (target < 0 || target >= next.length) return prev;
+      [next[idx], next[target]] = [next[target], next[idx]];
+      return next;
+    });
+  }
+
+  function updateSongKey(songId: string, newKey: string) {
+    setSongs((prev) =>
+      prev.map((s) => (s.id === songId ? { ...s, target_key: newKey } : s))
+    );
+    if (isSupabaseConfigured && supabase && !songId.startsWith('seed-') && !songId.startsWith('local-')) {
+      supabase.from('songs').update({ target_key: newKey }).eq('id', songId).then(() => {});
+    }
+  }
+
+  function shiftSongKey(song: Song, delta: number) {
+    const majors = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'H'];
+    const isMinor = song.target_key.endsWith('m');
+    const base = song.target_key.replace(/m$/, '');
+    const normalized = base === 'B' ? 'H' : base === 'Db' ? 'C#' : base === 'D#' ? 'Eb' : base === 'Gb' ? 'F#' : base === 'G#' ? 'Ab' : base === 'A#' ? 'Bb' : base;
+    const idx = majors.indexOf(normalized);
+    if (idx === -1) return;
+    const nextIdx = ((idx + delta) % 12 + 12) % 12;
+    updateSongKey(song.id, majors[nextIdx] + (isMinor ? 'm' : ''));
+  }
+
+  async function handleImportByLink() {
+    const parsedInput = parseKeyFromText(linkInput);
+    const url = parsedInput.url;
+    const targetKey = importTargetKey || parsedInput.key || '';
+
+    if (!url) {
+      setStatusMsg('Вставьте ссылку на песню (например, https://holychords.pro/47474 A).');
+      return;
+    }
+
+    setImportBusy(true);
+    setStatusMsg('Извлекаю аккорды и текст...');
+    try {
+      const resp = await fetch('/api/parse-song', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, targetKey: targetKey || undefined })
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Не удалось разобрать ссылку');
+      }
+
+      const incoming: Song = {
+        id: `local-${Date.now()}`,
+        title: data.song.title,
+        artist: data.song.artist,
+        original_key: data.song.original_key,
+        target_key: data.song.target_key,
+        source_url: data.song.source_url,
+        source_type: 'web-link',
+        language: data.song.language,
+        raw_content: data.song.raw_content,
+        tags: [data.song.language || 'worship'],
+        is_temporary: manualTemp,
+        created_at: new Date().toISOString()
+      };
+
+      if (isSupabaseConfigured && supabase) {
+        const { data: saved, error } = await supabase
+          .from('songs')
+          .insert({
+            title: incoming.title,
+            artist: incoming.artist,
+            original_key: incoming.original_key,
+            target_key: incoming.target_key,
+            source_url: incoming.source_url,
+            source_type: 'web-link',
+            language: incoming.language,
+            raw_content: incoming.raw_content,
+            tags: incoming.tags,
+            is_temporary: incoming.is_temporary
+          })
+          .select('*')
+          .single();
+        if (!error && saved) incoming.id = saved.id;
+      }
+
+      setSongs((prev) => [incoming, ...prev]);
+      setActiveSongId(incoming.id);
+      setSetlistIds((prev) => [...prev, incoming.id]);
+      setLinkInput('');
+      setStatusMsg(`✅ Загружено: «${incoming.title}» в тональности ${incoming.target_key}`);
+      setTab('viewer');
+    } catch (err) {
+      setStatusMsg(
+        `⚠️ ${err instanceof Error ? err.message : 'Сервер парсинга недоступен в dev-режиме — используйте форму ручного ввода ниже.'}`
+      );
+    } finally {
+      setImportBusy(false);
+    }
+  }
+
+  async function handleSaveManual(e: React.FormEvent) {
+    e.preventDefault();
+    if (!manualTitle.trim() || !manualContent.trim()) {
+      setStatusMsg('Укажите название песни и текст с аккордами.');
+      return;
+    }
+
+    const newSong: Song = {
+      id: `local-${Date.now()}`,
+      title: manualTitle.trim(),
+      artist: manualArtist.trim() || 'Sion',
+      original_key: manualKey,
+      target_key: manualKey,
+      source_type: 'manual',
+      raw_content: manualContent.trim(),
+      tags: ['manual'],
+      is_temporary: manualTemp,
+      created_at: new Date().toISOString()
+    };
+
+    if (isSupabaseConfigured && supabase) {
+      const { data: saved, error } = await supabase
+        .from('songs')
+        .insert({
+          title: newSong.title,
+          artist: newSong.artist,
+          original_key: newSong.original_key,
+          target_key: newSong.target_key,
+          source_type: 'manual',
+          raw_content: newSong.raw_content,
+          tags: newSong.tags,
+          is_temporary: newSong.is_temporary
+        })
+        .select('*')
+        .single();
+      if (!error && saved) newSong.id = saved.id;
+    }
+
+    setSongs((prev) => [newSong, ...prev]);
+    setActiveSongId(newSong.id);
+    setManualTitle('');
+    setManualArtist('');
+    setManualContent('');
+    setShowAdd(false);
+    setStatusMsg(`✅ Сохранено: «${newSong.title}» (${newSong.target_key})`);
+    setTab('viewer');
+  }
+
+  function handleExportTxt(song: Song) {
+    const content =
+      displayMode === 'chords'
+        ? extractChordsOnlyContent(song.raw_content, song.original_key, song.target_key)
+        : displayMode === 'lyrics'
+          ? extractLyricsOnlyContent(song.raw_content)
+          : transposeContent(song.raw_content, song.original_key, song.target_key);
+
+    const blob = new Blob([`${song.title} — Тон: ${song.target_key}\n${song.artist}\n\n${content}\n`], {
+      type: 'text/plain;charset=utf-8'
+    });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${song.title.replace(/[^\p{L}\p{N}_-]+/gu, '_')}_${song.target_key}.txt`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  function renderSongText(song: Song, mode: DisplayMode) {
+    const content =
+      mode === 'chords'
+        ? extractChordsOnlyContent(song.raw_content, song.original_key, song.target_key)
+        : mode === 'lyrics'
+          ? extractLyricsOnlyContent(song.raw_content)
+          : transposeContent(song.raw_content, song.original_key, song.target_key);
+
+    const blocks = splitIntoSections(content);
+    return blocks.map((b, i) => (
+      <div className={`sec-block ${b.kind}`} key={i}>
+        {b.header && <div className="sec-label">{b.header}</div>}
+        {b.lines.map((line, j) => (
+          <div className={isChordLine(line) ? 'line-chord' : 'line-lyric'} key={j}>
+            {line}
+          </div>
+        ))}
+      </div>
+    ));
+  }
+
+  function renderA4Song(song: Song, mode: DisplayMode) {
+    const content =
+      mode === 'chords'
+        ? extractChordsOnlyContent(song.raw_content, song.original_key, song.target_key)
+        : mode === 'lyrics'
+          ? extractLyricsOnlyContent(song.raw_content)
+          : transposeContent(song.raw_content, song.original_key, song.target_key);
+
+    const blocks = splitIntoSections(content);
+    return (
+      <div className="a4-song" key={song.id}>
+        <div className="a4-song-hdr">
+          <span>{song.title}</span>
+          <span className="a4-song-key">{song.target_key}</span>
+        </div>
+        <div className="a4-song-body">
+          {blocks.map((b, i) => (
+            <div className={`a4-sec ${b.kind}`} key={i}>
+              {b.header && <div className="a4-sec-lbl">{b.header}</div>}
+              {b.lines.map((line, j) => (
+                <div className={isChordLine(line) ? 'a4-chord' : 'a4-lyric'} key={j}>
+                  {line}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  function handlePrintA4() {
+    const prevTitle = document.title;
+    const date = new Date().toISOString().slice(0, 10);
+    document.title = `Songs-and-Chords-Sion_${date}`;
+    window.print();
+    setTimeout(() => {
+      document.title = prevTitle;
+    }, 300);
+  }
+
+  const capoTips = activeSong ? getCapoSuggestions(activeSong.target_key) : [];
+
+  return (
+    <div className="app">
+      {/* Top Bar */}
+      <header className="topbar no-print">
+        <div className="brand">
+          <div className="brand-mark">S</div>
+          <div style={{ minWidth: 0 }}>
+            <div className="brand-title">Songs and Chords Sion</div>
+            <div className="brand-sub">v0.1 • worship chord book</div>
+          </div>
+        </div>
+
+        <nav className="desktop-nav">
+          <button className={`nav-tab ${tab === 'library' ? 'active' : ''}`} onClick={() => setTab('library')}>
+            Библиотека ({songs.length})
+          </button>
+          <button className={`nav-tab ${tab === 'viewer' ? 'active' : ''}`} onClick={() => setTab('viewer')}>
+            Просмотр
+          </button>
+          <button className={`nav-tab ${tab === 'setlist' ? 'active' : ''}`} onClick={() => setTab('setlist')}>
+            Сет-лист / A4 ({setlistIds.length})
+          </button>
+        </nav>
+
+        <div className="topbar-actions">
+          <span className="pill-status">{isSupabaseConfigured ? 'Supabase' : 'Local'}</span>
+          <button
+            className="icon-btn"
+            title="Переключить тему"
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          >
+            {theme === 'dark' ? '☀' : '◐'}
+          </button>
+        </div>
+      </header>
+
+      <main className="main">
+        {statusMsg && (
+          <div className="status-msg no-print row" style={{ justifyContent: 'space-between' }}>
+            <span>{statusMsg}</span>
+            <button className="btn btn-sm" onClick={() => setStatusMsg(null)}>×</button>
+          </div>
+        )}
+
+        {/* ==================== TAB 1: LIBRARY ==================== */}
+        {tab === 'library' && (
+          <>
+            {/* Quick Add by Link + Target Key */}
+            <section className="panel no-print">
+              <div className="panel-header">
+                <span className="panel-title">Импорт по ссылке + выбор тональности</span>
+                <button className="btn btn-sm" onClick={() => setShowAdd((v) => !v)}>
+                  {showAdd ? 'Скрыть ручной ввод' : '+ Ручной ввод'}
+                </button>
+              </div>
+              <div className="row">
+                <input
+                  className="input input-grow"
+                  placeholder="Вставь ссылку (holychords.pro / resursecrestine.ro / share.google)..."
+                  value={linkInput}
+                  onChange={(e) => setLinkInput(e.target.value)}
+                />
+                <select
+                  className="select mono"
+                  value={importTargetKey}
+                  onChange={(e) => setImportTargetKey(e.target.value)}
+                  title="Тональность загрузки"
+                >
+                  <option value="">Тон: Авто</option>
+                  {KEY_OPTIONS.map((k) => (
+                    <option key={k} value={k}>
+                      Тон: {k === 'H' ? 'H / B' : k}
+                    </option>
+                  ))}
+                </select>
+                <button className="btn btn-primary" disabled={importBusy} onClick={handleImportByLink}>
+                  {importBusy ? 'Загрузка...' : 'Вытянуть'}
+                </button>
+              </div>
+              <div className="hint">
+                В Telegram-боте работает точно так же: отправь <code>https://holychords.pro/47474 A</code> — песня сразу появится здесь.
+              </div>
+
+              {showAdd && (
+                <form onSubmit={handleSaveManual} className="panel" style={{ background: 'var(--bg)' }}>
+                  <div className="row">
+                    <input
+                      className="input input-grow"
+                      placeholder="Название песни"
+                      value={manualTitle}
+                      onChange={(e) => setManualTitle(e.target.value)}
+                    />
+                    <input
+                      className="input input-grow"
+                      placeholder="Исполнитель"
+                      value={manualArtist}
+                      onChange={(e) => setManualArtist(e.target.value)}
+                    />
+                    <select className="select mono" value={manualKey} onChange={(e) => setManualKey(e.target.value)}>
+                      {KEY_OPTIONS.map((k) => (
+                        <option key={k} value={k}>
+                          {k === 'H' ? 'H / B' : k}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <textarea
+                    className="textarea mono"
+                    placeholder={'Куплет 1:\nC          G\nПример строки с аккордами...'}
+                    value={manualContent}
+                    onChange={(e) => setManualContent(e.target.value)}
+                  />
+                  <div className="row" style={{ justifyContent: 'space-between' }}>
+                    <label className="hint row" style={{ cursor: 'pointer' }}>
+                      <input type="checkbox" checked={manualTemp} onChange={(e) => setManualTemp(e.target.checked)} />
+                      Временное сохранение
+                    </label>
+                    <button type="submit" className="btn btn-primary">
+                      Сохранить песню
+                    </button>
+                  </div>
+                </form>
+              )}
+            </section>
+
+            {/* Search & Key Filter */}
+            <section className="panel no-print">
+              <div className="row">
+                <input
+                  ref={searchRef}
+                  className="input input-grow"
+                  placeholder="Поиск по названию, тексту или исполнителю (Ctrl+K)..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+                {search && (
+                  <button className="btn btn-sm" onClick={() => setSearch('')}>
+                    Очистить
+                  </button>
+                )}
+              </div>
+              <div className="chips">
+                <button className={`chip ${keyFilter === 'ALL' ? 'active' : ''}`} onClick={() => setKeyFilter('ALL')}>
+                  Все ({songs.length})
+                </button>
+                {uniqueKeys.map((k) => (
+                  <button
+                    key={k}
+                    className={`chip mono ${keyFilter === k ? 'active' : ''}`}
+                    onClick={() => setKeyFilter(k)}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Songs List */}
+            <section className="song-list no-print">
+              {filteredSongs.map((s) => {
+                const checked = setlistIds.includes(s.id);
+                return (
+                  <div key={s.id} className={`song-item ${checked ? 'selected' : ''}`}>
+                    <input
+                      type="checkbox"
+                      className="song-check"
+                      checked={checked}
+                      onChange={() => toggleSetlistSong(s.id)}
+                      title="Добавить в сет-лист / печать А4"
+                    />
+                    <div
+                      className="song-meta"
+                      onClick={() => {
+                        setActiveSongId(s.id);
+                        setTab('viewer');
+                      }}
+                    >
+                      <div className="song-name">{s.title}</div>
+                      <div className="song-artist">
+                        {s.artist}
+                        {s.source_type === 'telegram' ? ' • Telegram' : ''}
+                        {s.is_temporary ? ' • временно' : ''}
+                      </div>
+                    </div>
+                    <span className="key-badge">{s.target_key === 'H' ? 'H/B' : s.target_key}</span>
+                  </div>
+                );
+              })}
+              {filteredSongs.length === 0 && (
+                <div className="panel hint" style={{ textAlign: 'center' }}>
+                  Ничего не найдено по запросу.
+                </div>
+              )}
+            </section>
+          </>
+        )}
+
+        {/* ==================== TAB 2: VIEWER ==================== */}
+        {tab === 'viewer' && activeSong && (
+          <section className="panel">
+            <div className="panel-header">
+              <div>
+                <div className="viewer-title">{activeSong.title}</div>
+                <div className="viewer-sub">
+                  {activeSong.artist}
+                  {activeSong.structure_note ? ` • ${activeSong.structure_note}` : ''}
+                </div>
+              </div>
+              <div className="row no-print">
+                <button className="btn btn-sm" onClick={() => toggleSetlistSong(activeSong.id)}>
+                  {setlistIds.includes(activeSong.id) ? '✓ В сет-листе' : '+ В сет-лист'}
+                </button>
+                <button className="btn btn-sm" onClick={() => handleExportTxt(activeSong)}>
+                  .txt
+                </button>
+              </div>
+            </div>
+
+            {/* Controls: Display Mode + Transpose */}
+            <div className="row no-print" style={{ justifyContent: 'space-between' }}>
+              <div className="segmented">
+                <button className={displayMode === 'both' ? 'active' : ''} onClick={() => setDisplayMode('both')}>
+                  Аккорды + слова
+                </button>
+                <button className={displayMode === 'lyrics' ? 'active' : ''} onClick={() => setDisplayMode('lyrics')}>
+                  Только слова
+                </button>
+                <button className={displayMode === 'chords' ? 'active' : ''} onClick={() => setDisplayMode('chords')}>
+                  Только аккорды
+                </button>
+              </div>
+
+              <div className="row">
+                <button className="btn btn-sm mono" onClick={() => shiftSongKey(activeSong, -1)}>
+                  −½
+                </button>
+                <select
+                  className="select mono"
+                  style={{ padding: '5px 8px', fontSize: 12.5 }}
+                  value={normalizeKeyToken(activeSong.target_key)}
+                  onChange={(e) => updateSongKey(activeSong.id, e.target.value)}
+                >
+                  {KEY_OPTIONS.map((k) => (
+                    <option key={k} value={k}>
+                      {k === 'H' ? 'H / B' : k}
+                    </option>
+                  ))}
+                </select>
+                <button className="btn btn-sm mono" onClick={() => shiftSongKey(activeSong, 1)}>
+                  +½
+                </button>
+              </div>
+            </div>
+
+            {capoTips.length > 0 && displayMode !== 'lyrics' && (
+              <div className="hint no-print">
+                Capo:{' '}
+                {capoTips.slice(0, 3).map((c, idx) => (
+                  <span key={c.capo}>
+                    {idx > 0 ? ' • ' : ''}
+                    <code>
+                      +{c.capo} ({c.shapeKey})
+                    </code>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="song-render">{renderSongText(activeSong, displayMode)}</div>
+          </section>
+        )}
+
+        {/* ==================== TAB 3: SETLIST & A4 PRINT ==================== */}
+        {tab === 'setlist' && (
+          <>
+            <section className="panel no-print">
+              <div className="panel-header">
+                <span className="panel-title">Сет-лист под А4 ({selectedSetlistSongs.length} песен)</span>
+                <button className="btn btn-primary" onClick={handlePrintA4} disabled={selectedSetlistSongs.length === 0}>
+                  Печать / Сохранить PDF
+                </button>
+              </div>
+
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <div className="segmented">
+                  <button className={printMode === 'chords' ? 'active' : ''} onClick={() => setPrintMode('chords')}>
+                    Только аккорды
+                  </button>
+                  <button className={printMode === 'both' ? 'active' : ''} onClick={() => setPrintMode('both')}>
+                    Аккорды + слова
+                  </button>
+                  <button className={printMode === 'lyrics' ? 'active' : ''} onClick={() => setPrintMode('lyrics')}>
+                    Только слова
+                  </button>
+                </div>
+
+                <div className="segmented">
+                  <button className={printCols === 1 ? 'active' : ''} onClick={() => setPrintCols(1)}>
+                    1 колонка
+                  </button>
+                  <button className={printCols === 2 ? 'active' : ''} onClick={() => setPrintCols(2)}>
+                    2 колонки
+                  </button>
+                </div>
+              </div>
+
+              {/* Order controls */}
+              <div className="chips">
+                {selectedSetlistSongs.map((s, idx) => (
+                  <span key={s.id} className="chip row" style={{ gap: 4 }}>
+                    <span>
+                      {idx + 1}. {s.title} ({s.target_key})
+                    </span>
+                    <button
+                      style={{ border: 'none', background: 'none', padding: '0 2px' }}
+                      onClick={() => moveSetlistItem(idx, -1)}
+                      title="Выше"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      style={{ border: 'none', background: 'none', padding: '0 2px' }}
+                      onClick={() => moveSetlistItem(idx, 1)}
+                      title="Ниже"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      style={{ border: 'none', background: 'none', padding: '0 2px' }}
+                      onClick={() => toggleSetlistSong(s.id)}
+                      title="Убрать"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </section>
+
+            {/* Live A4 Preview */}
+            {selectedSetlistSongs.length > 0 ? (
+              <div className="a4-preview">
+                <div className={`a4-grid cols-${printCols}`}>
+                  {selectedSetlistSongs.map((s) => renderA4Song(s, printMode))}
+                </div>
+              </div>
+            ) : (
+              <div className="panel hint" style={{ textAlign: 'center' }}>
+                Отметьте галочками нужные песни во вкладке «Библиотека».
+              </div>
+            )}
+          </>
+        )}
+      </main>
+
+      {/* Mobile Bottom Nav (OpenCode style) */}
+      <nav className="bottom-nav no-print">
+        <button className={`nav-tab ${tab === 'library' ? 'active' : ''}`} onClick={() => setTab('library')}>
+          Песни ({songs.length})
+        </button>
+        <button className={`nav-tab ${tab === 'viewer' ? 'active' : ''}`} onClick={() => setTab('viewer')}>
+          Просмотр
+        </button>
+        <button className={`nav-tab ${tab === 'setlist' ? 'active' : ''}`} onClick={() => setTab('setlist')}>
+          A4 ({setlistIds.length})
+        </button>
+      </nav>
+    </div>
+  );
+}
