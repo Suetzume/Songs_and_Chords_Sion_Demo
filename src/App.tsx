@@ -107,6 +107,15 @@ export default function App() {
   const [manualContent, setManualContent] = useState('');
   const [manualTemp, setManualTemp] = useState(false);
 
+  // Edit song state
+  const [isEditing, setIsEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [editOrigKey, setEditOrigKey] = useState('C');
+  const [editTargetKey, setEditTargetKey] = useState('C');
+  const [editContent, setEditContent] = useState('');
+  const [editTemp, setEditTemp] = useState(false);
+
   // Sync theme
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -334,6 +343,79 @@ export default function App() {
     setTab('viewer');
   }
 
+  function openEditor(song: Song) {
+    setEditTitle(song.title);
+    setEditArtist(song.artist || '');
+    setEditOrigKey(normalizeKeyToken(song.original_key));
+    setEditTargetKey(normalizeKeyToken(song.target_key));
+    setEditContent(song.raw_content);
+    setEditTemp(Boolean(song.is_temporary));
+    setIsEditing(true);
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!activeSong || !editTitle.trim() || !editContent.trim()) {
+      setStatusMsg('Название и текст песни не могут быть пустыми.');
+      return;
+    }
+
+    const updated: Song = {
+      ...activeSong,
+      title: editTitle.trim(),
+      artist: editArtist.trim() || 'Sion',
+      original_key: editOrigKey,
+      target_key: editTargetKey,
+      raw_content: editContent.trim(),
+      is_temporary: editTemp
+    };
+
+    if (isSupabaseConfigured && supabase && !updated.id.startsWith('seed-') && !updated.id.startsWith('local-')) {
+      const { error } = await supabase
+        .from('songs')
+        .update({
+          title: updated.title,
+          artist: updated.artist,
+          original_key: updated.original_key,
+          target_key: updated.target_key,
+          raw_content: updated.raw_content,
+          is_temporary: updated.is_temporary,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', updated.id);
+      if (error) {
+        setStatusMsg(`⚠️ Ошибка сохранения в Supabase: ${error.message}`);
+        return;
+      }
+    }
+
+    setSongs((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+    setIsEditing(false);
+    setStatusMsg(`✅ Песня «${updated.title}» обновлена.`);
+  }
+
+  async function handleDeleteSong(song: Song) {
+    if (!window.confirm(`Удалить песню «${song.title}»?`)) return;
+
+    if (isSupabaseConfigured && supabase && !song.id.startsWith('seed-') && !song.id.startsWith('local-')) {
+      const { error } = await supabase.from('songs').delete().eq('id', song.id);
+      if (error) {
+        setStatusMsg(`⚠️ Ошибка удаления из Supabase: ${error.message}`);
+        return;
+      }
+    }
+
+    const remaining = songs.filter((s) => s.id !== song.id);
+    setSongs(remaining);
+    setSetlistIds((prev) => prev.filter((id) => id !== song.id));
+    setIsEditing(false);
+    if (activeSongId === song.id) {
+      setActiveSongId(remaining[0]?.id || '');
+      setTab('library');
+    }
+    setStatusMsg(`🗑 Удалено: «${song.title}»`);
+  }
+
   function handleExportTxt(song: Song) {
     const content =
       displayMode === 'chords'
@@ -424,7 +506,7 @@ export default function App() {
           <div className="brand-mark">S</div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">Songs and Chords Sion</div>
-            <div className="brand-sub">v0.1 • worship chord book</div>
+            <div className="brand-sub">v0.3 • worship chord book</div>
           </div>
         </div>
 
@@ -628,11 +710,83 @@ export default function App() {
                 <button className="btn btn-sm" onClick={() => toggleSetlistSong(activeSong.id)}>
                   {setlistIds.includes(activeSong.id) ? '✓ В сет-листе' : '+ В сет-лист'}
                 </button>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => (isEditing ? setIsEditing(false) : openEditor(activeSong))}
+                >
+                  {isEditing ? 'Отмена' : 'Править'}
+                </button>
                 <button className="btn btn-sm" onClick={() => handleExportTxt(activeSong)}>
                   .txt
                 </button>
+                <button
+                  className="btn btn-sm"
+                  title="Удалить песню"
+                  onClick={() => handleDeleteSong(activeSong)}
+                >
+                  ×
+                </button>
               </div>
             </div>
+
+            {isEditing && (
+              <form onSubmit={handleSaveEdit} className="panel no-print" style={{ background: 'var(--bg)' }}>
+                <div className="row">
+                  <input
+                    className="input input-grow"
+                    placeholder="Название песни"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                  />
+                  <input
+                    className="input input-grow"
+                    placeholder="Исполнитель"
+                    value={editArtist}
+                    onChange={(e) => setEditArtist(e.target.value)}
+                  />
+                </div>
+                <div className="row">
+                  <label className="hint row" style={{ gap: 5 }}>
+                    Исходная:
+                    <select className="select mono" value={editOrigKey} onChange={(e) => setEditOrigKey(e.target.value)}>
+                      {KEY_OPTIONS.map((k) => (
+                        <option key={k} value={k}>
+                          {k === 'H' ? 'H / B' : k}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="hint row" style={{ gap: 5 }}>
+                    Рабочая:
+                    <select className="select mono" value={editTargetKey} onChange={(e) => setEditTargetKey(e.target.value)}>
+                      {KEY_OPTIONS.map((k) => (
+                        <option key={k} value={k}>
+                          {k === 'H' ? 'H / B' : k}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="hint row" style={{ cursor: 'pointer' }}>
+                    <input type="checkbox" checked={editTemp} onChange={(e) => setEditTemp(e.target.checked)} />
+                    Временная
+                  </label>
+                </div>
+                <textarea
+                  className="textarea mono"
+                  style={{ minHeight: 220 }}
+                  value={editContent}
+                  onChange={(e) => setEditContent(e.target.value)}
+                />
+                <div className="row" style={{ justifyContent: 'flex-end' }}>
+                  <button type="button" className="btn btn-sm" onClick={() => setIsEditing(false)}>
+                    Отмена
+                  </button>
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    Сохранить изменения
+                  </button>
+                </div>
+              </form>
+            )}
 
             {/* Controls: Display Mode + Transpose */}
             <div className="row no-print" style={{ justifyContent: 'space-between' }}>

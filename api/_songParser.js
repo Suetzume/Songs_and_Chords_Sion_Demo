@@ -145,15 +145,34 @@ export async function parseSongFromUrl(inputUrl, requestedKey = null) {
     if (artistM) artist = decodeHtml(artistM[1].trim());
   } else if (host.includes('holychords.pro')) {
     const h2M = html.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
-    if (h2M) title = decodeHtml(h2M[1].replace(/<[^>]+>/g, '').trim());
+    if (h2M) {
+      let cleanTitle = decodeHtml(h2M[1].replace(/<span[^>]*class="[^"]*(?:d-none|hidden|copy)[^"]*"[^>]*>[\s\S]*?<\/span>/gi, '').replace(/<[^>]+>/g, '\n'));
+      cleanTitle = cleanTitle
+        .split(/\r?\n/)[0]
+        .replace(/мы\s+запрещаем[\s\S]*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      title = cleanTitle;
+    }
     const h5M = html.match(/<h5[^>]*>([\s\S]*?)<\/h5>/i);
-    if (h5M) artist = decodeHtml(h5M[1].replace(/<[^>]+>/g, '').trim());
-    const selM = html.match(/id="music_text"[^>]*>([\s\S]*?)<\/pre>/i) || html.match(/<pre[^>]*class="[^"]*text[^"]*"[^>]*>([\s\S]*?)<\/pre>/i);
+    if (h5M) {
+      artist = decodeHtml(h5M[1].replace(/<[^>]+>/g, ' '))
+        .replace(/мы\s+запрещаем[\s\S]*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    const selM =
+      html.match(/id="music_text"[^>]*>([\s\S]*?)<\/pre>/i) ||
+      html.match(/<pre[^>]*class="[^"]*text[^"]*"[^>]*>([\s\S]*?)<\/pre>/i);
     if (selM) {
       rawContent = decodeHtml(selM[1].replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).trim();
     }
-    const keyM = html.match(/<option[^>]*selected[^>]*>\s*([A-Ha-h][#b]?m?)\s*(?:\(Original\))?\s*<\/option>/i);
-    if (keyM) originalKey = normalizeKeyToken(keyM[1]) || 'C';
+    // Try multiple patterns for HolyChords original/active key
+    const origOptM = html.match(/<option[^>]*>\s*([A-Ha-h][#b]?m?)\s*\(Original\)\s*<\/option>/i);
+    const selOptM = html.match(/<option[^>]*\bselected\b[^>]*>\s*([A-Ha-h][#b]?m?)\b/i);
+    const selValM = html.match(/<option[^>]*value="([A-Ha-h][#b]?m?)"[^>]*\bselected\b/i);
+    const detected = origOptM?.[1] || selOptM?.[1] || selValM?.[1];
+    if (detected) originalKey = normalizeKeyToken(detected) || 'C';
   } else {
     const tM = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
     if (tM) title = decodeHtml(tM[1].trim());
@@ -167,8 +186,16 @@ export async function parseSongFromUrl(inputUrl, requestedKey = null) {
 
   rawContent = normalizeCyrillicHomoglyphs(rawContent);
 
+  // Strip stray anti-copy lines inside raw_content if any
+  rawContent = rawContent
+    .split(/\r?\n/)
+    .filter((line) => !/мы\s+запрещаем.*копировать/i.test(line))
+    .join('\n')
+    .trim();
+
   // Detect original key from first chord if not explicitly found
-  if (originalKey === 'C') {
+  let hasExplicitKey = host.includes('holychords.pro') && /Original\)|selected/i.test(html);
+  if (!hasExplicitKey && originalKey === 'C') {
     const firstChordLine = rawContent.split(/\r?\n/).find(isChordLine);
     if (firstChordLine) {
       const tok = firstChordLine.trim().split(/\s+/).find(isChordToken);
