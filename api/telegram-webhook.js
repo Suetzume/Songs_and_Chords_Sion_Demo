@@ -1,6 +1,12 @@
 import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
-import { extractUrlAndKey, parseSongFromUrl } from './_songParser.js';
+import {
+  detectHasChords,
+  extractUrlAndKey,
+  normalizeKeyToken,
+  parseRawChordText,
+  parseSongFromUrl
+} from './_songParser.js';
 
 function escapeHtml(str) {
   return String(str || '')
@@ -19,7 +25,7 @@ function verifyWebhookSecret(received, expected) {
   return crypto.timingSafeEqual(a, b);
 }
 
-async function sendTelegramMessage(token, chatId, text) {
+async function sendTelegramMessage(token, chatId, text, replyToId = null) {
   await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -28,7 +34,8 @@ async function sendTelegramMessage(token, chatId, text) {
       chat_id: chatId,
       text,
       parse_mode: 'HTML',
-      disable_web_page_preview: true
+      disable_web_page_preview: true,
+      ...(replyToId ? { reply_to_message_id: replyToId } : {})
     })
   });
 }
@@ -54,6 +61,10 @@ export default async function handler(req, res) {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  const allowedChats = (process.env.TELEGRAM_ALLOWED_CHAT_ID || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 
   if (!botToken || !supabaseUrl || !supabaseKey) {
     return res.status(500).json({ error: 'Server env vars not configured' });
@@ -65,40 +76,84 @@ export default async function handler(req, res) {
   }
 
   const chatId = message.chat?.id;
+  const chatIdStr = String(chatId || '');
+  const chatType = message.chat?.type || 'private';
   const userId = String(message.from?.id || '');
-  const text = String(message.text || '').trim().slice(0, 1200);
+  const text = String(message.text || message.caption || '').trim().slice(0, 15000);
+  const isGroup = chatType === 'group' || chatType === 'supergroup';
 
-  if (allowedIds.length > 0 && !allowedIds.includes(userId)) {
-    await sendTelegramMessage(botToken, chatId, '⛔ Нет доступа к этому боту.');
+  const isAllowedUser = allowedIds.length === 0 || allowedIds.includes(userId);
+  const isAllowedChat = allowedChats.includes(chatIdStr);
+
+  if (!isAllowedUser && !isAllowedChat) {
+    if (!isGroup) {
+      await sendTelegramMessage(botToken, chatId, '⛔ Нет доступа к этому боту.');
+    }
     return res.status(200).json({ ok: true, denied: true });
   }
 
-  if (text === '/start' || text === '/help') {
+  if (/^\/(start|help)(@\S+)?(\s|$)/i.test(text)) {
     await sendTelegramMessage(
       botToken,
       chatId,
       '🎵 <b>Songs and Chords Sion</b>\n\n' +
-        'Отправь мне ссылку на песню и (по желанию) нужную тональность:\n' +
-        '<code>https://holychords.pro/47474 A</code>\n' +
-        '<code>https://share.google/7dXHF2RyGDM0XzKmd D</code>\n\n' +
-        'Я сам вытащу аккорды, транспонирую в указанную тональность и сразу добавлю песню на сайт!'
+        '<b>1. По ссылке (в личке):</b>\n' +
+        '<code>https://www.resursecrestine.ro/acorduri/306340/yahweh-se-manifesta Am</code>\n\n' +
+        '<b>2. В группе через /copy (ответом на сообщение):</b>\n' +
+        'Ответь <code>/copy</code> или <code>/copy D</code> на сообщение со ссылкой или текстом с аккордами — песня сразу попадёт на сайт!\n\n' +
+        '<b>3. Текстом с аккордами:</b>\n' +
+        'Просто отправь текст с аккордами (первая строка — название).\n\n' +
+        '<i>Примечание: HolyChords блокирует ботам загрузку аккордов (отдаёт только слова). Для HolyChords просто скопируй текст с аккордами и отправь сюда — я сохраню всё с аккордами и транспонирую!</i>',
+      message.message_id
     );
     return res.status(200).json({ ok: true });
   }
 
-  const { url, key } = extractUrlAndKey(text);
-  if (!url) {
-    await sendTelegramMessage(
-      botToken,
-      chatId,
-      'Отправь ссылку на песню (например: <code>https://holychords.pro/47474 A</code>).'
-    );
-    return res.status(200).json({ ok: true });
+  // Handle /copy command (typically as a reply in group or private chat)
+  const copyMatch = text.match(/^\/copy(?:@\S+)?(?:\s+([A-Ha-h][#b]?m?))?\s*$/i);
+  let targetText = text;
+  let explicitKey = null;
+
+  if (copyMatch) {
+    explicitKey = copyMatch[1] ? normalizeKeyToken(copyMatch[1]) : null;
+    const replied = message.reply_to_message;
+    if (!replied || !(replied.text || replied.caption)) {
+      await sendTelegramMessage(
+        botToken,
+        chatId,
+        'Ответь командой <code>/copy</code> (или <code>/copy A</code>) на сообщение со ссылкой или текстом песни.',
+        message.message_id
+      );
+      return res.status(200).json({ ok: true });
+    }
+    targetText = String(replied.text || replied.caption).trim().slice(0, 15000);
+  } else if (isGroup) {
+    // In groups ignore regular chat messages (only react to /copy or /help)
+    return res.status(200).json({ ok: true, ignored: true });
   }
+
+  const { url, key: textKey } = extractUrlAndKey(targetText);
+  const desiredKey = explicitKey || textKey;
 
   try {
-    const parsed = await parseSongFromUrl(url, key);
+    let parsed;
+    if (url) {
+      parsed = await parseSongFromUrl(url, desiredKey);
+    } else if (targetText.includes('\n') && targetText.length >= 20) {
+      parsed = parseRawChordText(targetText, desiredKey);
+    } else {
+      if (!isGroup) {
+        await sendTelegramMessage(
+          botToken,
+          chatId,
+          'Отправь ссылку на песню (например: <code>https://www.resursecrestine.ro/acorduri/306340/yahweh-se-manifesta Am</code>) или полный текст с аккордами.'
+        );
+      }
+      return res.status(200).json({ ok: true });
+    }
+
     const supabase = createClient(supabaseUrl, supabaseKey);
+    const hasChords = typeof parsed.has_chords === 'boolean' ? parsed.has_chords : detectHasChords(parsed.raw_content);
 
     const { data, error } = await supabase
       .from('songs')
@@ -118,6 +173,13 @@ export default async function handler(req, res) {
 
     if (error) throw error;
 
+    const chordWarning =
+      !hasChords && parsed.source_url && /holychords\.pro/i.test(parsed.source_url)
+        ? '\n\n⚠️ <i>HolyChords блокирует ботам загрузку аккордов (сохранён только текст). Скопируй песню с аккордами и вставь на сайте через «Править» или пришли сюда текстом.</i>'
+        : !hasChords
+          ? '\n\nℹ️ <i>В сообщении не найдены аккорды — сохранён только текст.</i>'
+          : '';
+
     await sendTelegramMessage(
       botToken,
       chatId,
@@ -125,14 +187,18 @@ export default async function handler(req, res) {
         `<b>${escapeHtml(data.title)}</b>\n` +
         `Тональность: <b>${escapeHtml(data.target_key)}</b>` +
         (parsed.original_key !== parsed.target_key ? ` (из ${escapeHtml(parsed.original_key)})` : '') +
-        `\nИсточник: ${escapeHtml(parsed.source_url)}`
+        (parsed.source_url ? `\nИсточник: ${escapeHtml(parsed.source_url)}` : '') +
+        `\nhttps://songs-and-chords-sion.vercel.app` +
+        chordWarning,
+      message.message_id
     );
-    return res.status(200).json({ ok: true, id: data.id });
+    return res.status(200).json({ ok: true, id: data.id, hasChords });
   } catch (err) {
     await sendTelegramMessage(
       botToken,
       chatId,
-      `⚠️ Не удалось добавить песню: ${escapeHtml(err instanceof Error ? err.message : 'ошибка разбора')}`
+      `⚠️ Не удалось добавить песню: ${escapeHtml(err instanceof Error ? err.message : 'ошибка разбора')}`,
+      message.message_id
     );
     return res.status(200).json({ ok: false });
   }

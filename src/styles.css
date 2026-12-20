@@ -361,6 +361,85 @@ button {
   border-color: var(--accent);
 }
 
+/* Folder / Performance Tabs */
+.folder-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: none;
+}
+
+.folder-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.folder-tab {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.folder-tab:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.folder-tab.active {
+  background: var(--accent);
+  color: var(--accent-inv);
+  border-color: var(--accent);
+}
+
+.folder-date {
+  font-size: 10.5px;
+  font-weight: 600;
+  opacity: 0.72;
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+
+.folder-count {
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.folder-tab.active .folder-count {
+  background: color-mix(in srgb, var(--accent-inv) 20%, transparent);
+  color: var(--accent-inv);
+}
+
+.folder-add {
+  border-style: dashed;
+}
+
+.no-chords-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface-2);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
 /* Song List */
 .song-list {
   display: flex;

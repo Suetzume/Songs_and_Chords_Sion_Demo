@@ -17,6 +17,14 @@ import { isSupabaseConfigured, supabase } from './lib/supabase';
 
 type Tab = 'library' | 'viewer' | 'setlist';
 type DisplayMode = 'both' | 'lyrics' | 'chords';
+type SortMode = 'newest' | 'title' | 'key' | 'telegram';
+
+interface SetlistFolder {
+  id: string;
+  title: string;
+  event_date: string | null;
+  songIds: string[];
+}
 
 interface SectionBlock {
   header: string | null;
@@ -53,6 +61,7 @@ function splitIntoSections(content: string): SectionBlock[] {
 
 const STORAGE_SONGS_KEY = 'sion_songs_v01';
 const STORAGE_SETLIST_KEY = 'sion_setlist_ids_v01';
+const STORAGE_FOLDERS_KEY = 'sion_folders_v06';
 const STORAGE_THEME_KEY = 'sion_theme_v01';
 
 export default function App() {
@@ -81,10 +90,27 @@ export default function App() {
     return songs.slice(0, 6).map((s) => s.id);
   });
 
-  // Search & filter
+  // Search, sort & filter
   const [search, setSearch] = useState('');
   const [keyFilter, setKeyFilter] = useState<string>('ALL');
+  const [sortMode, setSortMode] = useState<SortMode>('newest');
   const searchRef = useRef<HTMLInputElement>(null);
+
+  // Folders / Planned Performances (backed by Supabase setlists + setlist_items)
+  const [folders, setFolders] = useState<SetlistFolder[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_FOLDERS_KEY);
+      if (saved) return JSON.parse(saved);
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [activeFolderId, setActiveFolderId] = useState<string>('ALL');
+  const [folderShowAll, setFolderShowAll] = useState(false);
+  const [showNewFolder, setShowNewFolder] = useState(false);
+  const [newFolderTitle, setNewFolderTitle] = useState('');
+  const [newFolderDate, setNewFolderDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   // Viewer mode
   const [displayMode, setDisplayMode] = useState<DisplayMode>('both');
@@ -136,7 +162,11 @@ export default function App() {
     localStorage.setItem(STORAGE_SETLIST_KEY, JSON.stringify(setlistIds));
   }, [setlistIds]);
 
-  // Load from Supabase if configured
+  useEffect(() => {
+    localStorage.setItem(STORAGE_FOLDERS_KEY, JSON.stringify(folders));
+  }, [folders]);
+
+  // Load songs + folders (setlists) from Supabase if configured
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     supabase
@@ -151,6 +181,30 @@ export default function App() {
           setSetlistIds((prev) => prev.filter((id) => validIds.has(id)));
         }
       });
+
+    Promise.all([
+      supabase.from('setlists').select('id, title, event_date').order('event_date', { ascending: true }).order('created_at', { ascending: false }),
+      supabase.from('setlist_items').select('setlist_id, song_id, position').order('position', { ascending: true })
+    ]).then(([slRes, itemsRes]) => {
+      if (!slRes.error && slRes.data) {
+        const itemsByList = new Map<string, string[]>();
+        if (!itemsRes.error && itemsRes.data) {
+          for (const row of itemsRes.data) {
+            const list = itemsByList.get(row.setlist_id) || [];
+            list.push(row.song_id);
+            itemsByList.set(row.setlist_id, list);
+          }
+        }
+        setFolders(
+          slRes.data.map((f) => ({
+            id: f.id,
+            title: f.title,
+            event_date: f.event_date || null,
+            songIds: itemsByList.get(f.id) || []
+          }))
+        );
+      }
+    });
   }, []);
 
   // Keyboard shortcut Ctrl+K for search
@@ -176,9 +230,16 @@ export default function App() {
     return Array.from(set).sort();
   }, [songs]);
 
+  const activeFolder = useMemo(
+    () => (activeFolderId === 'ALL' ? null : folders.find((f) => f.id === activeFolderId) || null),
+    [activeFolderId, folders]
+  );
+
   const filteredSongs = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return songs.filter((s) => {
+    const folderSet = activeFolder && !folderShowAll ? new Set(activeFolder.songIds) : null;
+    const base = songs.filter((s) => {
+      if (folderSet && !folderSet.has(s.id)) return false;
       if (keyFilter !== 'ALL' && normalizeKeyToken(s.target_key) !== keyFilter) return false;
       if (!q) return true;
       return (
@@ -188,7 +249,22 @@ export default function App() {
         s.raw_content.toLowerCase().includes(q)
       );
     });
-  }, [songs, search, keyFilter]);
+
+    if (sortMode === 'title') {
+      return [...base].sort((a, b) => a.title.localeCompare(b.title, 'ru'));
+    }
+    if (sortMode === 'key') {
+      return [...base].sort((a, b) => a.target_key.localeCompare(b.target_key));
+    }
+    if (sortMode === 'telegram') {
+      return [...base].sort((a, b) => (a.source_type === 'telegram' ? -1 : 1) - (b.source_type === 'telegram' ? -1 : 1));
+    }
+    if (activeFolder && sortMode === 'newest') {
+      const orderMap = new Map(activeFolder.songIds.map((id, i) => [id, i]));
+      return [...base].sort((a, b) => (orderMap.get(a.id) ?? 999) - (orderMap.get(b.id) ?? 999));
+    }
+    return base;
+  }, [songs, search, keyFilter, sortMode, activeFolder, folderShowAll]);
 
   const selectedSetlistSongs = useMemo(
     () => setlistIds.map((id) => songs.find((s) => s.id === id)).filter(Boolean) as Song[],
@@ -294,7 +370,85 @@ export default function App() {
   }, [selectedSetlistSongs, printCols, printMode, printFontPt, printColored, printSmartPack, tab]);
 
   function toggleSetlistSong(id: string) {
+    const adding = !setlistIds.includes(id);
     setSetlistIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+
+    // If a performance folder is active, persist song membership into that folder too
+    if (activeFolder) {
+      setFolders((prev) =>
+        prev.map((f) => {
+          if (f.id !== activeFolder.id) return f;
+          const nextIds = f.songIds.includes(id)
+            ? f.songIds.filter((x) => x !== id)
+            : [...f.songIds, id];
+          return { ...f, songIds: nextIds };
+        })
+      );
+      if (isSupabaseConfigured && supabase && !activeFolder.id.startsWith('local-folder-') && !id.startsWith('seed-') && !id.startsWith('local-')) {
+        if (adding) {
+          supabase.from('setlist_items').upsert({
+            setlist_id: activeFolder.id,
+            song_id: id,
+            position: activeFolder.songIds.length
+          }).then(() => {});
+        } else {
+          supabase.from('setlist_items').delete().eq('setlist_id', activeFolder.id).eq('song_id', id).then(() => {});
+        }
+      }
+    }
+  }
+
+  function selectFolder(folderId: string) {
+    setActiveFolderId(folderId);
+    setFolderShowAll(false);
+    if (folderId === 'ALL') return;
+    const found = folders.find((f) => f.id === folderId);
+    if (found) {
+      setSetlistIds(found.songIds);
+    }
+  }
+
+  async function handleCreateFolder(e: React.FormEvent) {
+    e.preventDefault();
+    const title = newFolderTitle.trim();
+    if (!title) return;
+    const newFolder: SetlistFolder = {
+      id: `local-folder-${Date.now()}`,
+      title,
+      event_date: newFolderDate || null,
+      songIds: []
+    };
+
+    if (isSupabaseConfigured && supabase) {
+      const { data, error } = await supabase
+        .from('setlists')
+        .insert({ title, event_date: newFolderDate || null })
+        .select('id, title, event_date')
+        .single();
+      if (!error && data) {
+        newFolder.id = data.id;
+      }
+    }
+
+    setFolders((prev) => [newFolder, ...prev]);
+    setActiveFolderId(newFolder.id);
+    setFolderShowAll(true);
+    setSetlistIds([]);
+    setNewFolderTitle('');
+    setShowNewFolder(false);
+    setStatusMsg(`✅ Создана папка выступления: «${newFolder.title}»`);
+  }
+
+  async function handleDeleteFolder(folder: SetlistFolder) {
+    if (!window.confirm(`Удалить папку «${folder.title}»? Сами песни останутся в библиотеке.`)) return;
+    if (isSupabaseConfigured && supabase && !folder.id.startsWith('local-folder-')) {
+      await supabase.from('setlists').delete().eq('id', folder.id);
+    }
+    setFolders((prev) => prev.filter((f) => f.id !== folder.id));
+    if (activeFolderId === folder.id) {
+      setActiveFolderId('ALL');
+    }
+    setStatusMsg(`🗑 Папка «${folder.title}» удалена.`);
   }
 
   function moveSetlistItem(songId: string, dir: -1 | 1) {
@@ -613,7 +767,7 @@ export default function App() {
           <div className="brand-mark">S</div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">Songs and Chords Sion</div>
-            <div className="brand-sub">v0.5 • worship chord book</div>
+            <div className="brand-sub">v0.6 • worship chord book</div>
           </div>
         </div>
 
@@ -652,6 +806,93 @@ export default function App() {
         {/* ==================== TAB 1: LIBRARY ==================== */}
         {tab === 'library' && (
           <>
+            {/* Folders / Planned Performances Tabs */}
+            <section className="panel no-print" style={{ padding: '10px 12px', gap: 8 }}>
+              <div className="folder-bar">
+                <button
+                  type="button"
+                  className={`folder-tab ${activeFolderId === 'ALL' ? 'active' : ''}`}
+                  onClick={() => selectFolder('ALL')}
+                >
+                  Все песни <span className="folder-count">{songs.length}</span>
+                </button>
+                {folders.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`folder-tab ${activeFolderId === f.id ? 'active' : ''}`}
+                    onClick={() => selectFolder(f.id)}
+                  >
+                    <span>{f.title}</span>
+                    {f.event_date && <span className="folder-date">{f.event_date.slice(5).split('-').reverse().join('.')}</span>}
+                    <span className="folder-count">{f.songIds.length}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="folder-tab folder-add"
+                  onClick={() => setShowNewFolder((v) => !v)}
+                >
+                  {showNewFolder ? '× Закрыть' : '+ Выступление'}
+                </button>
+              </div>
+
+              {showNewFolder && (
+                <form onSubmit={handleCreateFolder} className="row" style={{ paddingTop: 2 }}>
+                  <input
+                    className="input input-grow"
+                    placeholder="Название (например: Воскресенье, Молодёжка, Рождество)"
+                    value={newFolderTitle}
+                    onChange={(e) => setNewFolderTitle(e.target.value)}
+                  />
+                  <input
+                    type="date"
+                    className="input mono"
+                    value={newFolderDate}
+                    onChange={(e) => setNewFolderDate(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    Создать
+                  </button>
+                </form>
+              )}
+
+              {activeFolder && (
+                <div className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+                  <span className="hint">
+                    Папка: <strong>{activeFolder.title}</strong>
+                    {activeFolder.event_date ? ` • ${activeFolder.event_date}` : ''} • отмечай галочками песни прямо ниже
+                  </span>
+                  <div className="row" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${folderShowAll ? 'btn-primary' : ''}`}
+                      onClick={() => setFolderShowAll((v) => !v)}
+                    >
+                      {folderShowAll ? 'Только в папке' : '+ Добавить песни'}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        setSetlistIds(activeFolder.songIds);
+                        setTab('setlist');
+                      }}
+                    >
+                      Печать А4 →
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => handleDeleteFolder(activeFolder)}
+                    >
+                      Удалить
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+
             {/* Quick Add by Link + Target Key */}
             <section className="panel no-print">
               <div className="panel-header">
@@ -740,6 +981,17 @@ export default function App() {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
+                <select
+                  className="select"
+                  value={sortMode}
+                  onChange={(e) => setSortMode(e.target.value as SortMode)}
+                  title="Сортировка"
+                >
+                  <option value="newest">Сначала новые</option>
+                  <option value="title">По названию (А–Я)</option>
+                  <option value="key">По тональности</option>
+                  <option value="telegram">Из Telegram</option>
+                </select>
                 {search && (
                   <button className="btn btn-sm" onClick={() => setSearch('')}>
                     Очистить
@@ -942,6 +1194,20 @@ export default function App() {
                     </code>
                   </span>
                 ))}
+              </div>
+            )}
+
+            {!activeSong.raw_content.split(/\r?\n/).some(isChordLine) && !isEditing && (
+              <div className="no-chords-banner no-print">
+                <span>
+                  ℹ️ В этой песне пока нет строк с аккордами
+                  {activeSong.source_url && /holychords\.pro/i.test(activeSong.source_url)
+                    ? ' (HolyChords блокирует ботам загрузку аккордов).'
+                    : '.'}
+                </span>
+                <button className="btn btn-primary btn-sm" onClick={() => openEditor(activeSong)}>
+                  Вставить аккорды
+                </button>
               </div>
             )}
 

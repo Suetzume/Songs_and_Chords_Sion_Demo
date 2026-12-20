@@ -279,6 +279,7 @@ export async function parseSongFromUrl(inputUrl, requestedKey = null) {
 
   const desiredKey = normalizeKeyToken(requestedKey) || urlHashKey || originalKey;
   const transposed = transposeContent(rawContent, originalKey, desiredKey);
+  const hasChords = detectHasChords(transposed);
 
   return {
     title: title || 'Без названия',
@@ -287,6 +288,54 @@ export async function parseSongFromUrl(inputUrl, requestedKey = null) {
     target_key: desiredKey,
     source_url: finalUrl,
     raw_content: transposed,
+    has_chords: hasChords,
+    language: /[ăâîșțĂÂÎȘȚ]/.test(transposed) ? 'ro' : /[а-яёА-ЯЁ]/.test(transposed) ? 'ru' : 'en'
+  };
+}
+
+export function detectHasChords(rawContent) {
+  return String(rawContent || '').split(/\r?\n/).some(isChordLine);
+}
+
+export function parseRawChordText(rawText, requestedKey = null) {
+  const cleaned = normalizeCyrillicHomoglyphs(String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim());
+  const lines = cleaned.split('\n');
+  let title = 'Без названия';
+  let bodyStart = 0;
+
+  // Use first non-empty non-chord non-section line as title if short
+  for (let i = 0; i < Math.min(lines.length, 4); i++) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    if (!isChordLine(t) && !isSectionHeader(t) && t.length <= 80) {
+      title = t;
+      bodyStart = i + 1;
+    }
+    break;
+  }
+
+  let body = lines.slice(bodyStart).join('\n').trim() || cleaned;
+  let originalKey = 'C';
+  const firstChordLine = body.split(/\r?\n/).find(isChordLine);
+  if (firstChordLine) {
+    const tok = firstChordLine.trim().split(/\s+/).find(isChordToken);
+    if (tok) {
+      const cleanRoot = tok.replace(/^[|:()[\]]+/, '').match(/^([A-Ha-h][#b]?m?)/);
+      if (cleanRoot) originalKey = normalizeKeyToken(cleanRoot[1]) || 'C';
+    }
+  }
+
+  const desiredKey = normalizeKeyToken(requestedKey) || originalKey;
+  const transposed = transposeContent(body, originalKey, desiredKey);
+
+  return {
+    title,
+    artist: 'Telegram',
+    original_key: originalKey,
+    target_key: desiredKey,
+    source_url: null,
+    raw_content: transposed,
+    has_chords: detectHasChords(transposed),
     language: /[ăâîșțĂÂÎȘȚ]/.test(transposed) ? 'ro' : /[а-яёА-ЯЁ]/.test(transposed) ? 'ru' : 'en'
   };
 }
