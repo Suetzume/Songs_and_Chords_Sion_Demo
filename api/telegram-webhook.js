@@ -133,11 +133,20 @@ export default async function handler(req, res) {
   }
 
   const { url, key: textKey } = extractUrlAndKey(targetText);
-  const desiredKey = explicitKey || textKey;
+  const hasInlineChords = targetText.includes('\n') && detectHasChords(targetText);
+  const desiredKey = explicitKey || (hasInlineChords ? null : textKey);
 
   try {
     let parsed;
-    if (url) {
+    if (hasInlineChords) {
+      // User pasted lyrics + chords directly (even if HolyChords appended a source URL footer)
+      const cleaned = targetText
+        .replace(/\n*_{5,}[\s\S]*$/m, '')
+        .replace(/\n*Ссылка на песню:.*$/gim, '')
+        .trim();
+      parsed = parseRawChordText(cleaned, desiredKey);
+      if (url) parsed.source_url = url;
+    } else if (url) {
       parsed = await parseSongFromUrl(url, desiredKey);
     } else if (targetText.includes('\n') && targetText.length >= 20) {
       parsed = parseRawChordText(targetText, desiredKey);
