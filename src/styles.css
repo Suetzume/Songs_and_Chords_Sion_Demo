@@ -1051,28 +1051,12 @@ button {
   flex-direction: column;
 }
 
-.sidebar-toggle-btn {
-  display: inline-flex;
-}
-
+.sidebar-toggle-btn,
 .sidebar-close-btn {
   display: inline-flex;
 }
 
-@media (min-width: 960px) {
-  .sidebar {
-    position: sticky;
-    top: 0;
-    height: 100dvh;
-    transform: translateX(0);
-    flex-shrink: 0;
-  }
-  .sidebar-backdrop,
-  .sidebar-toggle-btn,
-  .sidebar-close-btn {
-    display: none !important;
-  }
-}
+/* Sidebar stays collapsible on both desktop and mobile (OpenCode drawer) */
 
 /* Print styles for real A4 PDF output */
 @page {

@@ -288,13 +288,15 @@ export default function App() {
     });
   }, [session?.user?.id, activeWorkspaceId]);
 
-  // Keyboard shortcut Ctrl+K for search
+  // Keyboard shortcuts: Ctrl+K for search, Escape to close sidebar
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setTab('library');
         setTimeout(() => searchRef.current?.focus(), 40);
+      } else if (e.key === 'Escape') {
+        setSidebarOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -931,7 +933,7 @@ export default function App() {
             <div className="brand-mark">S</div>
             <div style={{ minWidth: 0 }}>
               <div className="brand-title">Songs &amp; Chords</div>
-              <div className="brand-sub">DEMO v0.8</div>
+              <div className="brand-sub">DEMO v0.8.1</div>
             </div>
           </div>
           <button
@@ -1081,7 +1083,7 @@ export default function App() {
                   <div className="brand-title">
                     {activeWorkspace ? `${activeWorkspace.kind === 'personal' ? '🔒 ' : '👥 '}${activeWorkspace.name}` : 'Songs and Chords Sion'}
                   </div>
-                  <div className="brand-sub">DEMO v0.8 • worship chord book</div>
+                  <div className="brand-sub">DEMO v0.8.1 • worship chord book</div>
                 </div>
               </div>
             </div>
