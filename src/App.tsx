@@ -79,7 +79,7 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(isSupabaseConfigured);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
-  const [showGroupPanel, setShowGroupPanel] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => {
@@ -867,7 +867,7 @@ export default function App() {
     setWorkspaces((prev) => [...prev, data as Workspace]);
     setActiveWorkspaceId(data.id);
     setNewGroupName('');
-    setShowGroupPanel(false);
+    setSidebarOpen(false);
     setStatusMsg(`✅ Создана группа «${data.name}»! Код приглашения: ${data.invite_code}`);
   }
 
@@ -887,7 +887,7 @@ export default function App() {
     if (wsRows) setWorkspaces(wsRows as Workspace[]);
     setActiveWorkspaceId(data.id);
     setJoinCodeInput('');
-    setShowGroupPanel(false);
+    setSidebarOpen(false);
     setStatusMsg(`✅ Вы вступили в группу «${data.name}»!`);
   }
 
@@ -913,117 +913,197 @@ export default function App() {
     return <AuthGate pendingJoinCode={pendingJoinCode} />;
   }
 
+  const personalWorkspaces = workspaces.filter((w) => w.kind === 'personal');
+  const groupWorkspaces = workspaces.filter((w) => w.kind === 'group');
+  const userEmail = session?.user?.email || '';
+  const userInitial = (userEmail[0] || 'U').toUpperCase();
+
   return (
-    <div className="app">
-      {/* Top Bar */}
-      <header className="topbar no-print">
-        <div className="brand">
-          <div className="brand-mark">S</div>
-          <div style={{ minWidth: 0 }}>
-            <div className="brand-title">Songs and Chords Sion</div>
-            <div className="brand-sub">DEMO v0.7 • auth &amp; groups</div>
+    <div className="shell-layout">
+      {sidebarOpen && (
+        <div className="sidebar-backdrop no-print" onClick={() => setSidebarOpen(false)} />
+      )}
+
+      {/* OpenCode-style Left Sidebar (fixed on desktop, drawer on mobile) */}
+      <aside className={`sidebar no-print ${sidebarOpen ? 'open' : ''}`}>
+        <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'nowrap' }}>
+          <div className="brand">
+            <div className="brand-mark">S</div>
+            <div style={{ minWidth: 0 }}>
+              <div className="brand-title">Songs &amp; Chords</div>
+              <div className="brand-sub">DEMO v0.8</div>
+            </div>
           </div>
-        </div>
-
-        <nav className="desktop-nav">
-          <button className={`nav-tab ${tab === 'library' ? 'active' : ''}`} onClick={() => setTab('library')}>
-            Библиотека ({songs.length})
-          </button>
-          <button className={`nav-tab ${tab === 'viewer' ? 'active' : ''}`} onClick={() => setTab('viewer')}>
-            Просмотр
-          </button>
-          <button className={`nav-tab ${tab === 'setlist' ? 'active' : ''}`} onClick={() => setTab('setlist')}>
-            Сет-лист / A4 ({selectedSetlistSongs.length})
-          </button>
-        </nav>
-
-        <div className="topbar-actions">
-          {session && (
-            <button
-              className="icon-btn"
-              title={`Выйти (${session.user.email || ''})`}
-              onClick={() => supabase?.auth.signOut()}
-              style={{ fontSize: 11.5 }}
-            >
-              Выйти
-            </button>
-          )}
-          <span className="pill-status">DEMO</span>
           <button
-            className="icon-btn"
-            title="Переключить тему"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            type="button"
+            className="icon-btn sidebar-close-btn"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Закрыть панель"
           >
-            {theme === 'dark' ? '☀' : '◐'}
+            ×
           </button>
         </div>
-      </header>
 
-      <main className="main">
-        {/* Workspace / Family Switcher */}
-        {session && (
-          <section className="panel no-print" style={{ padding: '9px 12px', gap: 8 }}>
-            <div className="ws-bar">
-              <div className="folder-bar">
-                {workspaces.map((ws) => (
-                  <button
-                    key={ws.id}
-                    type="button"
-                    className={`folder-tab ${activeWorkspaceId === ws.id ? 'active' : ''}`}
-                    onClick={() => setActiveWorkspaceId(ws.id)}
-                  >
-                    {ws.kind === 'personal' ? '🔒 ' : '👥 '}
-                    {ws.name}
-                  </button>
-                ))}
+        <div className="sidebar-section">
+          <div className="sidebar-heading">Личное</div>
+          {personalWorkspaces.map((ws) => (
+            <button
+              key={ws.id}
+              type="button"
+              className={`sidebar-item ${activeWorkspaceId === ws.id ? 'active' : ''}`}
+              onClick={() => {
+                setActiveWorkspaceId(ws.id);
+                setSidebarOpen(false);
+              }}
+            >
+              <span>🔒 {ws.name}</span>
+            </button>
+          ))}
+        </div>
+
+        <div className="sidebar-section">
+          <div className="sidebar-heading">Группы / Семья</div>
+          {groupWorkspaces.length === 0 ? (
+            <div className="hint" style={{ padding: '0 6px' }}>
+              Пока нет групп. Создай свою ниже или вступи по коду друга.
+            </div>
+          ) : (
+            groupWorkspaces.map((ws) => (
+              <div key={ws.id} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <button
                   type="button"
-                  className="folder-tab folder-add"
-                  onClick={() => setShowGroupPanel((v) => !v)}
+                  className={`sidebar-item ${activeWorkspaceId === ws.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveWorkspaceId(ws.id);
+                    setSidebarOpen(false);
+                  }}
                 >
-                  {showGroupPanel ? '× Закрыть' : '+ Группа / Код'}
+                  <span>👥 {ws.name}</span>
+                </button>
+                {activeWorkspaceId === ws.id && ws.invite_code && (
+                  <div className="sidebar-card" style={{ padding: 8 }}>
+                    <div className="hint">
+                      Код приглашения: <strong className="mono">{ws.invite_code}</strong>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ width: '100%' }}
+                      onClick={() => handleCopyInvite(ws)}
+                    >
+                      Копировать ссылку
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="sidebar-section">
+          <div className="sidebar-heading">Добавить группу</div>
+          <form onSubmit={handleCreateGroup} className="sidebar-card">
+            <div className="sidebar-card-title">Создать новую группу</div>
+            <input
+              className="input"
+              style={{ width: '100%', padding: '7px 9px', fontSize: 12.5 }}
+              placeholder="Название (напр. Sion)"
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+            />
+            <button type="submit" className="btn btn-primary btn-sm" style={{ width: '100%' }}>
+              + Создать группу
+            </button>
+          </form>
+
+          <form onSubmit={handleJoinGroup} className="sidebar-card">
+            <div className="sidebar-card-title">Вступить по коду друга</div>
+            <input
+              className="input mono"
+              style={{ width: '100%', padding: '7px 9px', fontSize: 12.5 }}
+              placeholder="Код (8 символов)"
+              value={joinCodeInput}
+              onChange={(e) => setJoinCodeInput(e.target.value)}
+            />
+            <button type="submit" className="btn btn-sm" style={{ width: '100%' }}>
+              Вступить в группу
+            </button>
+          </form>
+        </div>
+
+        <div className="sidebar-footer">
+          {session && (
+            <>
+              <div className="user-row">
+                <div className="user-avatar">{userInitial}</div>
+                <div className="user-email" title={userEmail}>
+                  {userEmail}
+                </div>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                >
+                  {theme === 'dark' ? '☀ Светлая' : '◐ Тёмная'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => supabase?.auth.signOut()}
+                >
+                  Выйти
                 </button>
               </div>
-              {activeWorkspace?.kind === 'group' && activeWorkspace.invite_code && (
-                <button
-                  type="button"
-                  className="btn btn-sm mono"
-                  onClick={() => handleCopyInvite(activeWorkspace)}
-                >
-                  Пригласить: {activeWorkspace.invite_code}
-                </button>
-              )}
+            </>
+          )}
+        </div>
+      </aside>
+
+      <div className="shell-content">
+        <div className="app" style={{ width: '100%' }}>
+          {/* Top Bar */}
+          <header className="topbar no-print">
+            <div className="row" style={{ flexWrap: 'nowrap', gap: 8, minWidth: 0 }}>
+              <button
+                type="button"
+                className="icon-btn sidebar-toggle-btn"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Открыть боковую панель"
+              >
+                ☰
+              </button>
+              <div className="brand" style={{ minWidth: 0 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="brand-title">
+                    {activeWorkspace ? `${activeWorkspace.kind === 'personal' ? '🔒 ' : '👥 '}${activeWorkspace.name}` : 'Songs and Chords Sion'}
+                  </div>
+                  <div className="brand-sub">DEMO v0.8 • worship chord book</div>
+                </div>
+              </div>
             </div>
 
-            {showGroupPanel && (
-              <div className="row" style={{ justifyContent: 'space-between', gap: 10 }}>
-                <form onSubmit={handleCreateGroup} className="row" style={{ flex: 1 }}>
-                  <input
-                    className="input input-grow"
-                    placeholder="Новая группа / семья (например: Группа Сион)"
-                    value={newGroupName}
-                    onChange={(e) => setNewGroupName(e.target.value)}
-                  />
-                  <button type="submit" className="btn btn-primary btn-sm">
-                    Создать
-                  </button>
-                </form>
-                <form onSubmit={handleJoinGroup} className="row">
-                  <input
-                    className="input mono"
-                    style={{ width: 130 }}
-                    placeholder="Код (8 симв.)"
-                    value={joinCodeInput}
-                    onChange={(e) => setJoinCodeInput(e.target.value)}
-                  />
-                  <button type="submit" className="btn btn-sm">
-                    Вступить
-                  </button>
-                </form>
-              </div>
-            )}
-          </section>
-        )}
+            <nav className="desktop-nav">
+              <button className={`nav-tab ${tab === 'library' ? 'active' : ''}`} onClick={() => setTab('library')}>
+                Библиотека ({songs.length})
+              </button>
+              <button className={`nav-tab ${tab === 'viewer' ? 'active' : ''}`} onClick={() => setTab('viewer')}>
+                Просмотр
+              </button>
+              <button className={`nav-tab ${tab === 'setlist' ? 'active' : ''}`} onClick={() => setTab('setlist')}>
+                Сет-лист / A4 ({selectedSetlistSongs.length})
+              </button>
+            </nav>
+
+            <div className="topbar-actions">
+              <span className="pill-status">DEMO</span>
+            </div>
+          </header>
+
+          <main className="main">
         {statusMsg && (
           <div className="status-msg no-print row" style={{ justifyContent: 'space-between' }}>
             <span>{statusMsg}</span>
@@ -1621,6 +1701,8 @@ export default function App() {
           A4 ({selectedSetlistSongs.length})
         </button>
       </nav>
+        </div>
+      </div>
     </div>
   );
 }
