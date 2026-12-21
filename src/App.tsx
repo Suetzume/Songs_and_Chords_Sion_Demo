@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { Session } from '@supabase/supabase-js';
+import { AuthGate } from './AuthGate';
 import {
   detectSectionKind,
   extractChordsOnlyContent,
@@ -14,6 +16,14 @@ import {
 } from './lib/chords';
 import { SEED_SONGS, Song } from './lib/seedSongs';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
+
+interface Workspace {
+  id: string;
+  name: string;
+  kind: 'personal' | 'group';
+  owner_id: string;
+  invite_code: string | null;
+}
 
 type Tab = 'library' | 'viewer' | 'setlist';
 type DisplayMode = 'both' | 'lyrics' | 'chords';
@@ -65,6 +75,18 @@ const STORAGE_FOLDERS_KEY = 'sion_folders_v06';
 const STORAGE_THEME_KEY = 'sion_theme_v01';
 
 export default function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(isSupabaseConfigured);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
+  const [showGroupPanel, setShowGroupPanel] = useState(false);
+  const [newGroupName, setNewGroupName] = useState('');
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('join');
+  });
+
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem(STORAGE_THEME_KEY);
     return saved === 'light' ? 'light' : 'dark';
@@ -166,25 +188,83 @@ export default function App() {
     localStorage.setItem(STORAGE_FOLDERS_KEY, JSON.stringify(folders));
   }, [folders]);
 
-  // Load songs + folders (setlists) from Supabase if configured
+  // Auth state listener (DEMO multi-user)
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) return;
-    supabase
-      .from('songs')
+    if (!isSupabaseConfigured || !supabase) {
+      setAuthLoading(false);
+      return;
+    }
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session ?? null);
+      setAuthLoading(false);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      setAuthLoading(false);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  // Ensure personal workspace, process ?join=CODE invite, and load workspace list
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase || !session?.user) return;
+    const sb = supabase;
+    (async () => {
+      const { data: personalId } = await sb.rpc('ensure_personal_workspace');
+      if (pendingJoinCode) {
+        const { data: joined, error: jErr } = await sb.rpc('join_workspace_by_code', {
+          p_code: pendingJoinCode
+        });
+        if (!jErr && joined) {
+          setStatusMsg(`✅ Вы вступили в группу «${joined.name}»!`);
+          setActiveWorkspaceId(joined.id);
+        } else if (jErr) {
+          setStatusMsg(`⚠️ ${jErr.message}`);
+        }
+        setPendingJoinCode(null);
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+
+      const { data: wsRows } = await sb
+        .from('workspaces')
+        .select('id, name, kind, owner_id, invite_code')
+        .order('kind', { ascending: false })
+        .order('created_at', { ascending: true });
+
+      if (wsRows && wsRows.length > 0) {
+        setWorkspaces(wsRows as Workspace[]);
+        setActiveWorkspaceId((prev) =>
+          prev && wsRows.some((w) => w.id === prev) ? prev : (personalId || wsRows[0].id)
+        );
+      }
+    })();
+  }, [session?.user?.id]);
+
+  // Load songs + folders strictly for the ACTIVE workspace
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase || !session?.user || !activeWorkspaceId) return;
+    const sb = supabase;
+    sb.from('songs')
       .select('*')
+      .eq('workspace_id', activeWorkspaceId)
       .order('created_at', { ascending: false })
       .then(({ data, error }) => {
-        if (!error && data && data.length > 0) {
+        if (!error && data) {
           const validIds = new Set(data.map((s) => s.id));
           setSongs(data as Song[]);
-          setActiveSongId(data[0].id);
+          setActiveSongId(data[0]?.id || '');
           setSetlistIds((prev) => prev.filter((id) => validIds.has(id)));
         }
       });
 
     Promise.all([
-      supabase.from('setlists').select('id, title, event_date').order('event_date', { ascending: true }).order('created_at', { ascending: false }),
-      supabase.from('setlist_items').select('setlist_id, song_id, position').order('position', { ascending: true })
+      sb
+        .from('setlists')
+        .select('id, title, event_date')
+        .eq('workspace_id', activeWorkspaceId)
+        .order('event_date', { ascending: true })
+        .order('created_at', { ascending: false }),
+      sb.from('setlist_items').select('setlist_id, song_id, position').order('position', { ascending: true })
     ]).then(([slRes, itemsRes]) => {
       if (!slRes.error && slRes.data) {
         const itemsByList = new Map<string, string[]>();
@@ -203,9 +283,10 @@ export default function App() {
             songIds: itemsByList.get(f.id) || []
           }))
         );
+        setActiveFolderId('ALL');
       }
     });
-  }, []);
+  }, [session?.user?.id, activeWorkspaceId]);
 
   // Keyboard shortcut Ctrl+K for search
   useEffect(() => {
@@ -419,10 +500,15 @@ export default function App() {
       songIds: []
     };
 
-    if (isSupabaseConfigured && supabase) {
+    if (isSupabaseConfigured && supabase && session?.user && activeWorkspaceId) {
       const { data, error } = await supabase
         .from('setlists')
-        .insert({ title, event_date: newFolderDate || null })
+        .insert({
+          title,
+          event_date: newFolderDate || null,
+          owner_id: session.user.id,
+          workspace_id: activeWorkspaceId
+        })
         .select('id, title, event_date')
         .single();
       if (!error && data) {
@@ -521,7 +607,7 @@ export default function App() {
         created_at: new Date().toISOString()
       };
 
-      if (isSupabaseConfigured && supabase) {
+      if (isSupabaseConfigured && supabase && session?.user && activeWorkspaceId) {
         const { data: saved, error } = await supabase
           .from('songs')
           .insert({
@@ -534,7 +620,9 @@ export default function App() {
             language: incoming.language,
             raw_content: incoming.raw_content,
             tags: incoming.tags,
-            is_temporary: incoming.is_temporary
+            is_temporary: incoming.is_temporary,
+            owner_id: session.user.id,
+            workspace_id: activeWorkspaceId
           })
           .select('*')
           .single();
@@ -576,7 +664,7 @@ export default function App() {
       created_at: new Date().toISOString()
     };
 
-    if (isSupabaseConfigured && supabase) {
+    if (isSupabaseConfigured && supabase && session?.user && activeWorkspaceId) {
       const { data: saved, error } = await supabase
         .from('songs')
         .insert({
@@ -587,7 +675,9 @@ export default function App() {
           source_type: 'manual',
           raw_content: newSong.raw_content,
           tags: newSong.tags,
-          is_temporary: newSong.is_temporary
+          is_temporary: newSong.is_temporary,
+          owner_id: session.user.id,
+          workspace_id: activeWorkspaceId
         })
         .select('*')
         .single();
@@ -757,7 +847,71 @@ export default function App() {
     }, 300);
   }
 
+  async function handleCreateGroup(e: React.FormEvent) {
+    e.preventDefault();
+    if (!supabase || !session?.user || !newGroupName.trim()) return;
+    const { data, error } = await supabase
+      .from('workspaces')
+      .insert({ name: newGroupName.trim(), kind: 'group', owner_id: session.user.id })
+      .select('id, name, kind, owner_id, invite_code')
+      .single();
+    if (error || !data) {
+      setStatusMsg(`⚠️ Не удалось создать группу: ${error?.message || 'ошибка'}`);
+      return;
+    }
+    await supabase.from('workspace_members').insert({
+      workspace_id: data.id,
+      user_id: session.user.id,
+      role: 'owner'
+    });
+    setWorkspaces((prev) => [...prev, data as Workspace]);
+    setActiveWorkspaceId(data.id);
+    setNewGroupName('');
+    setShowGroupPanel(false);
+    setStatusMsg(`✅ Создана группа «${data.name}»! Код приглашения: ${data.invite_code}`);
+  }
+
+  async function handleJoinGroup(e: React.FormEvent) {
+    e.preventDefault();
+    if (!supabase || !joinCodeInput.trim()) return;
+    const { data, error } = await supabase.rpc('join_workspace_by_code', { p_code: joinCodeInput.trim() });
+    if (error || !data) {
+      setStatusMsg(`⚠️ ${error?.message || 'Группа не найдена'}`);
+      return;
+    }
+    const { data: wsRows } = await supabase
+      .from('workspaces')
+      .select('id, name, kind, owner_id, invite_code')
+      .order('kind', { ascending: false })
+      .order('created_at', { ascending: true });
+    if (wsRows) setWorkspaces(wsRows as Workspace[]);
+    setActiveWorkspaceId(data.id);
+    setJoinCodeInput('');
+    setShowGroupPanel(false);
+    setStatusMsg(`✅ Вы вступили в группу «${data.name}»!`);
+  }
+
+  function handleCopyInvite(ws: Workspace) {
+    if (!ws.invite_code) return;
+    const link = `${window.location.origin}/?join=${ws.invite_code}`;
+    navigator.clipboard?.writeText(link).catch(() => {});
+    setStatusMsg(`📋 Ссылка-приглашение скопирована: ${link}`);
+  }
+
+  const activeWorkspace = workspaces.find((w) => w.id === activeWorkspaceId) || null;
   const capoTips = activeSong ? getCapoSuggestions(activeSong.target_key) : [];
+
+  if (isSupabaseConfigured && authLoading) {
+    return (
+      <div className="auth-shell">
+        <div className="hint">Загрузка...</div>
+      </div>
+    );
+  }
+
+  if (isSupabaseConfigured && !session) {
+    return <AuthGate pendingJoinCode={pendingJoinCode} />;
+  }
 
   return (
     <div className="app">
@@ -767,7 +921,7 @@ export default function App() {
           <div className="brand-mark">S</div>
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">Songs and Chords Sion</div>
-            <div className="brand-sub">v0.6 • worship chord book</div>
+            <div className="brand-sub">DEMO v0.7 • auth &amp; groups</div>
           </div>
         </div>
 
@@ -784,7 +938,17 @@ export default function App() {
         </nav>
 
         <div className="topbar-actions">
-          <span className="pill-status">{isSupabaseConfigured ? 'Supabase' : 'Local'}</span>
+          {session && (
+            <button
+              className="icon-btn"
+              title={`Выйти (${session.user.email || ''})`}
+              onClick={() => supabase?.auth.signOut()}
+              style={{ fontSize: 11.5 }}
+            >
+              Выйти
+            </button>
+          )}
+          <span className="pill-status">DEMO</span>
           <button
             className="icon-btn"
             title="Переключить тему"
@@ -796,6 +960,70 @@ export default function App() {
       </header>
 
       <main className="main">
+        {/* Workspace / Family Switcher */}
+        {session && (
+          <section className="panel no-print" style={{ padding: '9px 12px', gap: 8 }}>
+            <div className="ws-bar">
+              <div className="folder-bar">
+                {workspaces.map((ws) => (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    className={`folder-tab ${activeWorkspaceId === ws.id ? 'active' : ''}`}
+                    onClick={() => setActiveWorkspaceId(ws.id)}
+                  >
+                    {ws.kind === 'personal' ? '🔒 ' : '👥 '}
+                    {ws.name}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="folder-tab folder-add"
+                  onClick={() => setShowGroupPanel((v) => !v)}
+                >
+                  {showGroupPanel ? '× Закрыть' : '+ Группа / Код'}
+                </button>
+              </div>
+              {activeWorkspace?.kind === 'group' && activeWorkspace.invite_code && (
+                <button
+                  type="button"
+                  className="btn btn-sm mono"
+                  onClick={() => handleCopyInvite(activeWorkspace)}
+                >
+                  Пригласить: {activeWorkspace.invite_code}
+                </button>
+              )}
+            </div>
+
+            {showGroupPanel && (
+              <div className="row" style={{ justifyContent: 'space-between', gap: 10 }}>
+                <form onSubmit={handleCreateGroup} className="row" style={{ flex: 1 }}>
+                  <input
+                    className="input input-grow"
+                    placeholder="Новая группа / семья (например: Группа Сион)"
+                    value={newGroupName}
+                    onChange={(e) => setNewGroupName(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm">
+                    Создать
+                  </button>
+                </form>
+                <form onSubmit={handleJoinGroup} className="row">
+                  <input
+                    className="input mono"
+                    style={{ width: 130 }}
+                    placeholder="Код (8 симв.)"
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-sm">
+                    Вступить
+                  </button>
+                </form>
+              </div>
+            )}
+          </section>
+        )}
         {statusMsg && (
           <div className="status-msg no-print row" style={{ justifyContent: 'space-between' }}>
             <span>{statusMsg}</span>
