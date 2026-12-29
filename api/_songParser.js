@@ -41,11 +41,21 @@ function transposeNote(note, semitones, useFlats, useH) {
   return out;
 }
 
-const CHORD_TOKEN_RE = /^([A-Ha-h][#b]?)(maj|min|m|dim|aug|sus|add|M)?([0-9#b+()\-]*)?(?:\/([A-Ha-h][#b]?))?$/;
+const CHORD_TOKEN_RE = /^([A-Ha-h][#b]?)((?:maj|min|m|dim|aug|sus|add|M|[0-9#b+()\-])*)(?:\/([A-Ha-h][#b]?))?$/;
+
+function splitChordPunctuation(token) {
+  const leadMatch = token.match(/^[|:()[\],.;/]+/);
+  const lead = leadMatch ? leadMatch[0] : '';
+  const rest = token.slice(lead.length);
+  const trailMatch = rest.match(/[|:()[\],.;/]+$/);
+  const trail = trailMatch ? trailMatch[0] : '';
+  const core = trail ? rest.slice(0, -trail.length) : rest;
+  return { lead, core, trail };
+}
 
 function isChordToken(tok) {
-  const clean = tok.replace(/^[|:()[\],.;/]+|[|:()[\],.;/]+$/g, '');
-  return Boolean(clean && CHORD_TOKEN_RE.test(clean));
+  const { core } = splitChordPunctuation(tok);
+  return Boolean(core && CHORD_TOKEN_RE.test(core));
 }
 
 function isSectionHeader(line) {
@@ -62,6 +72,44 @@ function isChordLine(line) {
   return chords / tokens.length >= 0.65;
 }
 
+function expandTabs(line, tabWidth = 4) {
+  if (!line.includes('\t')) return line;
+  let out = '';
+  for (const ch of line) {
+    if (ch === '\t') {
+      out += ' '.repeat(tabWidth - (out.length % tabWidth));
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function transposeChordLinePreserveCols(line, diff, useFlats, useH) {
+  const normalized = expandTabs(line);
+  if (diff === 0) return normalized;
+  const tokenRe = /\S+/g;
+  let match;
+  let result = '';
+  while ((match = tokenRe.exec(normalized)) !== null) {
+    const startCol = match.index;
+    const { lead, core, trail } = splitChordPunctuation(match[0]);
+    const transposedCore = core && CHORD_TOKEN_RE.test(core)
+      ? core.replace(/^([A-Ha-h][#b]?)([^/]*)(?:\/([A-Ha-h][#b]?))?$/, (_, root, suffix, bass) =>
+          transposeNote(root, diff, useFlats, useH) + (suffix || '') + (bass ? '/' + transposeNote(bass, diff, useFlats, useH) : '')
+        )
+      : core;
+    const nextToken = lead + transposedCore + trail;
+    if (result.length === 0) {
+      result = ' '.repeat(startCol) + nextToken;
+    } else {
+      const pad = startCol - result.length;
+      result += ' '.repeat(pad >= 1 ? pad : 1) + nextToken;
+    }
+  }
+  return result;
+}
+
 export function transposeContent(rawContent, fromKey, toKey) {
   const diff = ((keyToSemitone(toKey) - keyToSemitone(fromKey)) % 12 + 12) % 12;
   if (diff === 0) return rawContent;
@@ -69,15 +117,7 @@ export function transposeContent(rawContent, fromKey, toKey) {
   const useH = !useFlats;
   return rawContent
     .split(/\r?\n/)
-    .map((line) => {
-      if (!isChordLine(line)) return line;
-      return line.replace(/([A-Ha-h][#b]?(?:maj|min|m|dim|aug|sus|add|M)?[0-9#b+()\-]*(?:\/[A-Ha-h][#b]?)?)/g, (m) => {
-        if (!isChordToken(m)) return m;
-        return m.replace(/^([A-Ha-h][#b]?)([^/]*)(?:\/([A-Ha-h][#b]?))?$/, (_, root, suffix, bass) => {
-          return transposeNote(root, diff, useFlats, useH) + (suffix || '') + (bass ? '/' + transposeNote(bass, diff, useFlats, useH) : '');
-        });
-      });
-    })
+    .map((line) => (isChordLine(line) ? transposeChordLinePreserveCols(line, diff, useFlats, useH) : expandTabs(line)))
     .join('\n');
 }
 

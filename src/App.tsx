@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { AuthGate } from './AuthGate';
 import {
+  buildChordLyricSegments,
   detectSectionKind,
   extractChordsOnlyContent,
   extractLyricsOnlyContent,
@@ -795,6 +796,42 @@ export default function App() {
     URL.revokeObjectURL(a.href);
   }
 
+  function renderSectionLines(lines: string[], mode: DisplayMode, isA4: boolean) {
+    const chordCls = isA4 ? 'a4-chord' : 'line-chord';
+    const lyricCls = isA4 ? (mode === 'lyrics' ? 'a4-lyric a4-lyric-wrap' : 'a4-lyric') : 'line-lyric';
+    const pairCls = isA4 ? 'a4-pair' : 'chord-lyric-pair';
+
+    const nodes: React.ReactNode[] = [];
+    for (let j = 0; j < lines.length; j++) {
+      const line = lines[j];
+      const next = lines[j + 1];
+      const lineIsChord = isChordLine(line);
+      const nextIsLyric = next !== undefined && !isChordLine(next);
+
+      if (mode === 'both' && lineIsChord && nextIsLyric) {
+        const segs = buildChordLyricSegments(line, next);
+        nodes.push(
+          <div className={pairCls} key={j}>
+            {segs.map((seg, k) => (
+              <span className={isA4 ? 'a4-seg' : 'cl-seg'} key={k}>
+                <span className={chordCls}>{seg.chord}</span>
+                <span className={lyricCls}>{seg.lyric}</span>
+              </span>
+            ))}
+          </div>
+        );
+        j += 1;
+      } else {
+        nodes.push(
+          <div className={lineIsChord ? chordCls : lyricCls} key={j}>
+            {line}
+          </div>
+        );
+      }
+    }
+    return nodes;
+  }
+
   function renderSongText(song: Song, mode: DisplayMode) {
     const content =
       mode === 'chords'
@@ -807,11 +844,7 @@ export default function App() {
     return blocks.map((b, i) => (
       <div className={`sec-block ${b.kind}`} key={i}>
         {b.header && <div className="sec-label">{b.header}</div>}
-        {b.lines.map((line, j) => (
-          <div className={isChordLine(line) ? 'line-chord' : 'line-lyric'} key={j}>
-            {line}
-          </div>
-        ))}
+        {renderSectionLines(b.lines, mode, false)}
       </div>
     ));
   }
@@ -835,11 +868,7 @@ export default function App() {
           {blocks.map((b, i) => (
             <div className={`a4-sec ${b.kind}`} key={i}>
               {b.header && <div className="a4-sec-lbl">{b.header}</div>}
-              {b.lines.map((line, j) => (
-                <div className={isChordLine(line) ? 'a4-chord' : 'a4-lyric'} key={j}>
-                  {line}
-                </div>
-              ))}
+              {renderSectionLines(b.lines, mode, true)}
             </div>
           ))}
         </div>
@@ -947,7 +976,7 @@ export default function App() {
             <div className="brand-mark">S</div>
             <div style={{ minWidth: 0 }}>
               <div className="brand-title">Songs &amp; Chords</div>
-              <div className="brand-sub">DEMO v0.8.1</div>
+              <div className="brand-sub">DEMO v0.8.2</div>
             </div>
           </div>
           <button

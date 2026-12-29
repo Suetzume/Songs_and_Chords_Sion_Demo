@@ -48,12 +48,22 @@ export function transposeNote(note: string, semitones: number, useFlats = false,
   return out;
 }
 
-const CHORD_TOKEN_REGEX = /^([A-Ha-h][#b]?)(maj|min|m|dim|aug|sus|add|M)?([0-9#b+()\-]*)?(?:\/([A-Ha-h][#b]?))?$/;
+const CHORD_TOKEN_REGEX = /^([A-Ha-h][#b]?)((?:maj|min|m|dim|aug|sus|add|M|[0-9#b+()\-])*)(?:\/([A-Ha-h][#b]?))?$/;
+
+function splitChordPunctuation(token: string): { lead: string; core: string; trail: string } {
+  const leadMatch = token.match(/^[|:()[\],.;/]+/);
+  const lead = leadMatch ? leadMatch[0] : '';
+  const rest = token.slice(lead.length);
+  const trailMatch = rest.match(/[|:()[\],.;/]+$/);
+  const trail = trailMatch ? trailMatch[0] : '';
+  const core = trail ? rest.slice(0, -trail.length) : rest;
+  return { lead, core, trail };
+}
 
 export function isChordToken(token: string): boolean {
-  const clean = token.replace(/^[|:()[\],.;/]+|[|:()[\],.;/]+$/g, '');
-  if (!clean) return false;
-  return CHORD_TOKEN_REGEX.test(clean);
+  const { core } = splitChordPunctuation(token);
+  if (!core) return false;
+  return CHORD_TOKEN_REGEX.test(core);
 }
 
 export function transposeChord(chord: string, semitones: number, targetKey = 'C'): string {
@@ -67,12 +77,46 @@ export function transposeChord(chord: string, semitones: number, targetKey = 'C'
   });
 }
 
+export function expandTabs(line: string, tabWidth = 4): string {
+  if (!line.includes('\t')) return line;
+  let out = '';
+  for (const ch of line) {
+    if (ch === '\t') {
+      const spaces = tabWidth - (out.length % tabWidth);
+      out += ' '.repeat(spaces);
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export function transposeChordLine(line: string, semitones: number, targetKey = 'C'): string {
-  if (semitones === 0) return line;
-  return line.replace(/([A-Ha-h][#b]?(?:maj|min|m|dim|aug|sus|add|M)?[0-9#b+()\-]*(?:\/[A-Ha-h][#b]?)?)/g, (match) => {
-    if (!isChordToken(match)) return match;
-    return transposeChord(match, semitones, targetKey);
-  });
+  const normalized = expandTabs(line);
+  if (semitones === 0) return normalized;
+
+  const tokenRe = /\S+/g;
+  let match: RegExpExecArray | null;
+  let result = '';
+
+  while ((match = tokenRe.exec(normalized)) !== null) {
+    const origToken = match[0];
+    const startCol = match.index;
+    const { lead, core, trail } = splitChordPunctuation(origToken);
+    const transposedCore = core && CHORD_TOKEN_REGEX.test(core)
+      ? transposeChord(core, semitones, targetKey)
+      : core;
+    const nextToken = lead + transposedCore + trail;
+
+    if (result.length === 0) {
+      result = ' '.repeat(startCol) + nextToken;
+    } else {
+      const pad = startCol - result.length;
+      result += ' '.repeat(pad >= 1 ? pad : 1) + nextToken;
+    }
+  }
+
+  return result;
 }
 
 export function isChordLine(line: string): boolean {
@@ -102,12 +146,91 @@ export function detectSectionKind(header: string): SectionKind {
   return 'other';
 }
 
+export function fitChordLineToLyric(chordLine: string, lyricLine: string): string {
+  const c = expandTabs(chordLine).trimEnd();
+  const l = expandTabs(lyricLine).trimEnd();
+  const lLen = l.length;
+  if (lLen === 0 || c.length <= lLen) return c;
+
+  const tokens: Array<{ tok: string; start: number }> = [];
+  const re = /\S+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(c)) !== null) {
+    tokens.push({ tok: m[0], start: m.index });
+  }
+  if (tokens.length === 0) return c;
+
+  const last = tokens[tokens.length - 1];
+  const lastEnd = last.start + last.tok.length;
+  if (lastEnd <= lLen) return c;
+
+  const minWidth = tokens.reduce((acc, t, idx) => acc + t.tok.length + (idx > 0 ? 1 : 0), 0);
+  const targetEnd = Math.max(lLen, minWidth);
+
+  const scale = last.start > 0 && lastEnd > targetEnd
+    ? (targetEnd - last.tok.length) / last.start
+    : 1;
+
+  let out = '';
+  for (const { tok, start } of tokens) {
+    const desired = Math.max(0, Math.round(start * scale));
+    if (out.length === 0) {
+      out = ' '.repeat(desired) + tok;
+    } else {
+      const pad = desired - out.length;
+      out += ' '.repeat(pad >= 1 ? pad : 1) + tok;
+    }
+  }
+  return out;
+}
+
+export interface ChordLyricSegment {
+  chord: string;
+  lyric: string;
+}
+
+export function buildChordLyricSegments(chordLine: string, lyricLine: string): ChordLyricSegment[] {
+  const chord = fitChordLineToLyric(chordLine, lyricLine);
+  const lyric = expandTabs(lyricLine).trimEnd();
+  const maxLen = Math.max(chord.length, lyric.length);
+  const cPad = chord.padEnd(maxLen, ' ');
+  const lPad = lyric.padEnd(maxLen, ' ');
+
+  const chordRanges: Array<[number, number]> = [];
+  const re = /\S+/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(chord)) !== null) {
+    chordRanges.push([m.index, m.index + m[0].length]);
+  }
+  const insideChord = (pos: number) => chordRanges.some(([s, e]) => pos > s && pos < e);
+
+  const cuts: number[] = [0];
+  for (let i = 1; i < maxLen; i++) {
+    const isLyricBoundary = lPad[i - 1] === ' ' && lPad[i] !== ' ';
+    const isChordBoundary = cPad[i - 1] === ' ' && cPad[i] !== ' ';
+    if ((isLyricBoundary && !insideChord(i)) || (isChordBoundary && lPad[i - 1] === ' ')) {
+      if (cuts[cuts.length - 1] !== i) cuts.push(i);
+    }
+  }
+  cuts.push(maxLen);
+
+  const segs: ChordLyricSegment[] = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const s = cuts[i];
+    const e = cuts[i + 1];
+    segs.push({
+      chord: cPad.slice(s, e),
+      lyric: lPad.slice(s, e)
+    });
+  }
+  return segs;
+}
+
 export function transposeContent(rawContent: string, fromKey: string, toKey: string): string {
   const diff = semitoneDiff(fromKey, toKey);
-  if (diff === 0) return rawContent;
   return rawContent
     .split(/\r?\n/)
-    .map((line) => (isChordLine(line) ? transposeChordLine(line, diff, toKey) : line))
+    .map((line) => (isChordLine(line) ? transposeChordLine(line, diff, toKey) : expandTabs(line)))
     .join('\n');
 }
 

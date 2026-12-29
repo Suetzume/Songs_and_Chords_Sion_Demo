@@ -590,22 +590,48 @@ button {
   color: var(--text);
 }
 
+.chord-lyric-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  row-gap: 3px;
+  margin-bottom: 4px;
+}
+
+.cl-seg {
+  display: inline-flex;
+  flex-direction: column;
+  white-space: pre;
+  vertical-align: bottom;
+}
+
 .line-chord {
-  font-family: "JetBrains Mono", Consolas, monospace;
+  font-family: "JetBrains Mono", Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 700;
+  font-synthesis: none;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  letter-spacing: 0;
+  tab-size: 4;
   color: var(--chord);
   white-space: pre;
   line-height: 1.25;
+  min-height: 1.25em;
 }
 
 .line-lyric {
-  font-family: "JetBrains Mono", Consolas, monospace;
+  font-family: "JetBrains Mono", Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
   font-size: 13px;
+  font-weight: 400;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  letter-spacing: 0;
+  tab-size: 4;
   color: var(--text);
   white-space: pre;
   line-height: 1.35;
-  margin-bottom: 2px;
+  min-height: 1.35em;
 }
 
 .status-msg {
@@ -782,16 +808,50 @@ button {
   color: #171717;
 }
 
+.a4-pair {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  row-gap: 1.5px;
+  break-inside: avoid;
+  margin-bottom: 2px;
+}
+
+.a4-seg {
+  display: inline-flex;
+  flex-direction: column;
+  white-space: pre;
+  vertical-align: bottom;
+}
+
 .a4-chord {
-  font-family: "JetBrains Mono", Consolas, monospace;
-  font-weight: 800;
+  font-family: "JetBrains Mono", Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
+  font-weight: 700;
+  font-synthesis: none;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  letter-spacing: 0;
+  tab-size: 4;
   color: #000000;
-  white-space: pre-wrap;
+  white-space: pre;
+  line-height: 1.15;
+  min-height: 1.15em;
 }
 
 .a4-lyric {
-  font-family: "JetBrains Mono", Consolas, monospace;
+  font-family: "JetBrains Mono", Consolas, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace;
+  font-weight: 400;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  letter-spacing: 0;
+  tab-size: 4;
   color: #171717;
+  white-space: pre;
+  line-height: 1.25;
+  min-height: 1.25em;
+}
+
+.a4-lyric.a4-lyric-wrap {
   white-space: pre-wrap;
 }
 
