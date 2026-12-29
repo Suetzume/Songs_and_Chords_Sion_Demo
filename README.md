@@ -60,6 +60,55 @@
 
 ---
 
+## Как это работает (архитектура)
+
+```mermaid
+flowchart LR
+    U["Пользователь (Android / ПК / PWA)"] -->|"HTTPS + HSTS / CSP"| V["Vercel Hosting\n(React + Vite SPA)"]
+    U -->|"JWT Bearer"| API["Vercel Serverless\n/api/parse-song"]
+    TG["Telegram Bot"] -->|"Secret Header"| WH["Vercel Serverless\n/api/telegram-webhook"]
+
+    V -->|"Supabase Auth\n(Google / Email / Reset)"| SA["Supabase Auth"]
+    V -->|"RLS-запросы\n(authenticated)"| DB[("Supabase PostgreSQL\nworkspaces · songs · setlists")]
+    API -->|"Rate limit + SSRF check\n(redirect: manual)"| EXT["HolyChords /\nResurseCrestine"]
+    WH -->|"Allowlist + Service Role"| DB
+```
+
+### Поток авторизации, импорта и печати
+
+```mermaid
+sequenceDiagram
+    actor User as Пользователь
+    participant App as React SPA (AuthGate / App)
+    participant Auth as Supabase Auth
+    participant API as /api/parse-song
+    participant DB as Supabase DB (RLS)
+
+    User->>App: Вход (Google или Email/пароль)
+    App->>Auth: Аутентификация / PASSWORD_RECOVERY
+    Auth-->>App: JWT session (access_token)
+    App->>DB: RPC ensure_personal_workspace()
+    App->>DB: SELECT songs / setlists (RLS по workspace_members)
+    User->>App: Вставляет ссылку на песню + тональность
+    App->>API: POST /api/parse-song (Authorization: Bearer JWT)
+    API->>Auth: Проверка токена getUser()
+    API-->>App: Нормализованные слова + аккорды
+    App->>DB: INSERT songs (только в свой воркспейс)
+    User->>App: Печать / PDF (bin-packing A4)
+```
+
+---
+
+## Скриншоты интерфейса
+
+> Снято с локальной продакшен-сборки (`vite preview`) на демо-данных.
+
+| Главный экран (список и просмотр песни) | Тёмная / светлая тема и транспозиция |
+| :---: | :---: |
+| ![Главный экран](docs/screenshots/desktop-main.png) | ![Экран песни и превью](docs/screenshots/desktop-alt.png) |
+
+---
+
 ## Структура проекта
 
 ```text
