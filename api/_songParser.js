@@ -164,17 +164,33 @@ export async function parseSongFromUrl(inputUrl, requestedKey = null) {
   const hashMatch = cleanUrl.match(/#([A-Ha-h][#b]?m?)$/);
   const urlHashKey = hashMatch ? normalizeKeyToken(hashMatch[1]) : null;
 
-  const resp = await fetch(cleanUrl, {
-    redirect: 'follow',
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'ru-RU,ru;q=0.9,ro;q=0.8,en;q=0.7'
+  let currentUrl = cleanUrl;
+  let resp;
+  const MAX_REDIRECTS = 3;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    assertSafeUrl(currentUrl);
+    resp = await fetch(currentUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'ru-RU,ru;q=0.9,ro;q=0.8,en;q=0.7'
+      }
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const loc = resp.headers.get('location');
+      if (!loc) break;
+      currentUrl = new URL(loc, currentUrl).toString();
+      if (hop === MAX_REDIRECTS) {
+        throw new Error('Слишком много перенаправлений.');
+      }
+      continue;
     }
-  });
+    break;
+  }
 
-  const finalUrl = resp.url || cleanUrl;
+  const finalUrl = currentUrl;
   assertSafeUrl(finalUrl);
 
   if (!resp.ok) {

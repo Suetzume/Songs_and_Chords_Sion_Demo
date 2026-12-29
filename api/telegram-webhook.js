@@ -17,7 +17,8 @@ function escapeHtml(str) {
 }
 
 function verifyWebhookSecret(received, expected) {
-  if (!expected) return true;
+  // Fail closed: require TELEGRAM_WEBHOOK_SECRET to be configured
+  if (!expected) return false;
   if (!received || typeof received !== 'string') return false;
   const a = Buffer.from(received, 'utf8');
   const b = Buffer.from(expected, 'utf8');
@@ -47,7 +48,12 @@ export default async function handler(req, res) {
 
   const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET || '';
   const receivedSecret = req.headers['x-telegram-bot-api-secret-token'];
-  if (webhookSecret && !verifyWebhookSecret(receivedSecret, webhookSecret)) {
+  if (!webhookSecret) {
+    console.warn('[SECURITY] telegram-webhook rejected: TELEGRAM_WEBHOOK_SECRET is not configured');
+    return res.status(500).json({ error: 'Webhook secret not configured' });
+  }
+  if (!verifyWebhookSecret(receivedSecret, webhookSecret)) {
+    console.warn('[SECURITY] telegram-webhook rejected: invalid secret token');
     return res.status(401).json({ error: 'Unauthorized webhook request' });
   }
 
@@ -82,10 +88,13 @@ export default async function handler(req, res) {
   const text = String(message.text || message.caption || '').trim().slice(0, 15000);
   const isGroup = chatType === 'group' || chatType === 'supergroup';
 
-  const isAllowedUser = allowedIds.length === 0 || allowedIds.includes(userId);
-  const isAllowedChat = allowedChats.includes(chatIdStr);
+  // Fail closed if neither allowedIds nor allowedChats are configured
+  const hasAllowlist = allowedIds.length > 0 || allowedChats.length > 0;
+  const isAllowedUser = hasAllowlist && allowedIds.includes(userId);
+  const isAllowedChat = hasAllowlist && allowedChats.includes(chatIdStr);
 
   if (!isAllowedUser && !isAllowedChat) {
+    console.warn(`[SECURITY] telegram-webhook denied userId=${userId} chatId=${chatIdStr} allowlistConfigured=${hasAllowlist}`);
     if (!isGroup) {
       await sendTelegramMessage(botToken, chatId, '⛔ Нет доступа к этому боту.');
     }

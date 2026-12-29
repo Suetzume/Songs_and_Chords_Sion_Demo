@@ -77,6 +77,7 @@ const STORAGE_THEME_KEY = 'sion_theme_v01';
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(isSupabaseConfigured);
+  const [isRecoveryMode, setIsRecoveryMode] = useState(false);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>('');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -198,8 +199,11 @@ export default function App() {
       setSession(data.session ?? null);
       setAuthLoading(false);
     });
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession);
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsRecoveryMode(true);
+      }
       setAuthLoading(false);
     });
     return () => listener.subscription.unsubscribe();
@@ -584,9 +588,13 @@ export default function App() {
     setImportBusy(true);
     setStatusMsg('Извлекаю аккорды и текст...');
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
       const resp = await fetch('/api/parse-song', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ url, targetKey: targetKey || undefined })
       });
       const data = await resp.json();
@@ -911,8 +919,14 @@ export default function App() {
     );
   }
 
-  if (isSupabaseConfigured && !session) {
-    return <AuthGate pendingJoinCode={pendingJoinCode} />;
+  if (isSupabaseConfigured && (!session || isRecoveryMode)) {
+    return (
+      <AuthGate
+        pendingJoinCode={pendingJoinCode}
+        isRecoveryMode={isRecoveryMode}
+        onRecoveryDone={() => setIsRecoveryMode(false)}
+      />
+    );
   }
 
   const personalWorkspaces = workspaces.filter((w) => w.kind === 'personal');

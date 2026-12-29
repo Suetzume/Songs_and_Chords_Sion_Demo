@@ -94,8 +94,8 @@ export type SectionKind = 'intro' | 'verse' | 'prechorus' | 'chorus' | 'bridge' 
 
 export function detectSectionKind(header: string): SectionKind {
   const h = header.toLowerCase();
-  if (/припев|refren|chorus/.test(h) && !/пред/.test(h)) return 'chorus';
-  if (/пред|pre/.test(h)) return 'prechorus';
+  if (/пред|pre[-\s]?chorus|pre\b/.test(h)) return 'prechorus';
+  if (/припев|refren|chorus/.test(h)) return 'chorus';
   if (/бридж|мостик|bridge|punte|coda|вставка/.test(h)) return 'bridge';
   if (/интро|вступление|проигрыш|запев|концовка|intro|interlude|instr|outro/.test(h)) return 'intro';
   if (/куплет|strofa|verse/.test(h)) return 'verse';
